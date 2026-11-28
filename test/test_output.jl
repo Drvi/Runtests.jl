@@ -15,9 +15,11 @@ using Runtests: RuntestsWorkers
     Runtests.runtests($(repr(fixture("Basic.jl"))); workers=3, logs=:eager,
                   monitor=true, monitor_interval=0)
     """)
-    ok = success(pipeline(ignorestatus(addenv(plain_julia(script),
-                                              "RUNTESTS_RUNSTATE_DIR" => joinpath(work, "runs")));
-                          stdout=out, stderr=out))
+    ok = open(out, "w") do io
+        success(pipeline(ignorestatus(addenv(plain_julia(script),
+                                             "RUNTESTS_RUNSTATE_DIR" => joinpath(work, "runs")));
+                         stdout = io, stderr = io))
+    end
     log = read(out, String)
     ok || @info "the output fixture failed; its output was:\n$log"
     @test ok
@@ -279,10 +281,12 @@ using Runtests: RuntestsWorkers
         catch
         end
         """)
-        run(pipeline(ignorestatus(addenv(plain_julia(script2),
-                                         "RUNTESTS_RUNSTATE_DIR" => joinpath(work2, "runs"),
-                                         "RUNTESTS_FAULTY_DIR" => work2));
-                     stdout=out2, stderr=out2))
+        open(out2, "w") do io
+            run(pipeline(ignorestatus(addenv(plain_julia(script2),
+                                             "RUNTESTS_RUNSTATE_DIR" => joinpath(work2, "runs"),
+                                             "RUNTESTS_FAULTY_DIR" => work2));
+                         stdout = io, stderr = io))
+        end
         # The item's own block, not the run header's or the conclusion's: those are
         # bracketed too, and what this is about is that one item's output is one
         # block.
@@ -318,10 +322,12 @@ using Runtests: RuntestsWorkers
         end
         """)
         runs = joinpath(work3, "runs")
-        run(pipeline(ignorestatus(addenv(plain_julia(script3),
-                                         "RUNTESTS_RUNSTATE_DIR" => runs,
-                                         "RUNTESTS_FAULTY_DIR" => work3));
-                     stdout=out3, stderr=out3))
+        open(out3, "w") do io
+            run(pipeline(ignorestatus(addenv(plain_julia(script3),
+                                             "RUNTESTS_RUNSTATE_DIR" => runs,
+                                             "RUNTESTS_FAULTY_DIR" => work3));
+                         stdout = io, stderr = io))
+        end
         text = read(out3, String)
         @test occursin("FAIL", text)
         @test occursin("Expression: 1 == 2", text)

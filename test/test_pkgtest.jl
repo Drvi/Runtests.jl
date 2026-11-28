@@ -25,9 +25,11 @@ using Pkg: Pkg
 
     function run_script(cmd, logname)
         out = joinpath(work, logname)
-        ok = success(pipeline(ignorestatus(addenv(cmd, "RUNTESTS_RUNSTATE_DIR" => runs,
-                                                  "JULIA_LOAD_PATH" => nothing));
-                              stdout=out, stderr=out))
+        ok = open(out, "w") do io
+            success(pipeline(ignorestatus(addenv(cmd, "RUNTESTS_RUNSTATE_DIR" => runs,
+                                                 "JULIA_LOAD_PATH" => nothing));
+                             stdout = io, stderr = io))
+        end
         log = read(out, String)
         echo_captured(log)
         return ok, log

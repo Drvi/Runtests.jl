@@ -1449,8 +1449,10 @@ root_rel(ps) = [slashed(relpath(r, ps.workspace)) for r in ps.root]
             with_runstate_dir() do dir
                 log = joinpath(dir, "pkgtest.log")
                 script = "using Pkg; Pkg.activate($(repr(ws)); io = devnull); Pkg.test(\"Root\")"
-                ok = success(pipeline(ignorestatus(addenv(`$(Base.julia_cmd()) --startup-file=no -e $script`,
-                                                          "JULIA_LOAD_PATH" => nothing)); stdout = log, stderr = log))
+                ok = open(log, "w") do io
+                    success(pipeline(ignorestatus(addenv(`$(Base.julia_cmd()) --startup-file=no -e $script`,
+                                                         "JULIA_LOAD_PATH" => nothing)); stdout = io, stderr = io))
+                end
                 out = read(log, String)
                 echo_captured(out)
                 @test ok

@@ -233,7 +233,7 @@ end
         cmd = addenv(`$(Base.julia_cmd()) --startup-file=no $script`, "RUNTESTS_WORKERS" => "0",
                      "RUNTESTS_RUNSTATE_DIR" => mktempdir(), "JULIA_LOAD_PATH" => nothing)
         # The item that fails on purpose fails the tests.
-        @test !success(pipeline(ignorestatus(cmd); stdout = log, stderr = log))
+        @test !open(io -> success(pipeline(ignorestatus(cmd); stdout = io, stderr = io)), log, "w")
         seen = notes(out)
         all(t -> haskey(seen, "WhereUnderPkg:$t"), ("skip", "body plain", "test_end")) || echo_captured(read(log, String))
         check_scopes(seen, "WhereUnderPkg", pkg)

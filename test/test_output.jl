@@ -755,9 +755,11 @@ using Runtests: RuntestsWorkers
                          stdout = io, stderr = io))
         end
         solo_log = read(out_solo, String)
-        # Filter out Pkg's own `Project`/`Manifest` resolution lines if `TestEnv` printed any.
-        solo_filtered = join(filter(l -> !occursin(r"^\s+(Project|Manifest) No packages ", l),
-                                    split(solo_log, '\n')), '\n')
+        # Filter out Pkg's own resolution lines (`Project`/`Manifest No packages` on 1.12+,
+        # `No Changes to` on 1.11) when `TestEnv` resolves the temporary package.
+        strip_pkg_noise(s) = join(filter(l -> !occursin(r"^\s+((Project|Manifest) No packages |No Changes to )", l),
+                                         split(s, '\n')), '\n')
+        solo_filtered = strip_pkg_noise(solo_log)
         ev2, bad2 = parse_run_log(solo_filtered)
         @test isempty(bad2)
         isempty(bad2) || @info "unparsed lines in solo log" bad2
@@ -827,8 +829,7 @@ using Runtests: RuntestsWorkers
                                              "RUNTESTS_RUNSTATE_DIR" => joinpath(work_mix, "runs")));
                          stdout = io, stderr = io))
         end
-        mix_log = join(filter(l -> !occursin(r"^\s+(Project|Manifest) No packages ", l),
-                              split(read(out_mix, String), '\n')), '\n')
+        mix_log = strip_pkg_noise(read(out_mix, String))
         ev3, bad3 = parse_run_log(mix_log)
         @test isempty(bad3)
         isempty(bad3) || @info "unparsed lines in mixed log" bad3

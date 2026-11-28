@@ -458,7 +458,7 @@ function run_expander(cmd::Cmd, limit::Real)
         text = marked ? chopprefix(line, Expander.PROGRESS_MARK) : line
         println(said, text)
         marked || continue
-        println(stdout, "    ", text)
+        println(stdout, label_prefix(), "  ", text)
         flush(stdout)
     end
     try

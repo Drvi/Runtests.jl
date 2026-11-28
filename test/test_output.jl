@@ -65,7 +65,7 @@ using Runtests: RuntestsWorkers
                 @test parse(Int, m.captures[1]) == run_num_by_name[String(m.captures[2])]
             end
             # The worker with what it started, or its own `maxrss` before a sample saw it.
-            @test occursin(r" · (tree max|maxrss) \d", l)
+            @test occursin(r" · (worker max|maxrss) \d", l)
         end
     end
 
@@ -577,5 +577,282 @@ using Runtests: RuntestsWorkers
 
         # `comp_line_reserved` accounts for package, kind, and version columns.
         @test P.comp_line_reserved(2, 10, 12, 9, 6) > P.comp_line_reserved(0, 10, 0, 6, 0)
+    end
+
+    @testset "every log line is strictly parseable across precompile, test, solo, and failure runs" begin
+        P = Runtests.Private
+        strip_ansi(s) = replace(s, r"\e\[[0-9;?]*[a-zA-Z]" => "")
+
+        # Strict line-oriented parser following the documented grammar in
+        # `docs/src/reference/output.md`: colored squares for precompile events,
+        # colored circles for test-run events, `[TEST]` lines/blocks inferred from
+        # run lifetime, `┌ [i/N]` failure/log blocks, relayed worker/item output,
+        # `ConsoleLogger` records, and trailing `Test Summary:`.
+        function parse_run_log(text::AbstractString)
+            events = NamedTuple[]
+            unparsed = String[]
+            phase = :setup
+            block = nothing   # nothing | (; kind, phase, head, body)
+            in_summary = false
+            sq_re = Regex("^($(P.PRECOMPILE_MARK_WORKER)|$(P.PRECOMPILE_MARK_PASSED)|$(P.PRECOMPILE_MARK_FAILED)|$(P.PRECOMPILE_MARK_UNPRECOMPILABLE)|$(P.PRECOMPILE_MARK_INFO)) w(\\d+)\\s* · (\\d\\d:\\d\\d:\\d\\d) · (UP|EXIT|COMP|INFO)\\s* · (.+)\$")
+            pt_re = Regex("^($(P.MARK_WORKER)|$(P.MARK_RUNNING)|$(P.MARK_PASSED)|$(P.MARK_FAILED)|$(P.MARK_SET_ASIDE)|$(P.MARK_INFO)) (?:w(\\d+)\\s* · )?(\\d\\d:\\d\\d:\\d\\d) · (UP|EXIT|KILL|LOST|HOOK|RUN|DONE|INFO)\\s* · (.+)\$")
+            worker_raw_re = Regex("^$(P.MARK_WORKER) w(\\d+)\\s* · (.*)\$")
+            item_raw_re = Regex("^$(P.MARK_ITEM) w(\\d+)\\s* · (.*)\$")
+            item_block_re = r"^┌ \[\s*(\d+)/(\d+)\] (PASS|FAIL|ERR|TIMEOUT|BROKEN|SKIP) (.+)$"
+            log_block_re = r"^┌ (Warning|Error|Info|Debug): (.*)$"
+            log_one_re = r"^\[ (Warning|Error|Info|Debug): (.*)$"
+
+            for raw in split(text, '\n')
+                l = strip_ansi(raw)
+                if block !== nothing
+                    if startswith(l, "│")
+                        push!(block.body, length(l) > ncodeunits("│ ") && startswith(l, "│ ") ? l[nextind(l, ncodeunits("│ ")):end] : "")
+                    elseif startswith(l, "└")
+                        push!(block.body, length(l) > ncodeunits("└ ") && startswith(l, "└ ") ? l[nextind(l, ncodeunits("└ ")):end] : "")
+                        push!(events, block)
+                        if block.kind === :test_block
+                            if block.phase === :precompile_end
+                                phase = :setup
+                            elseif block.phase === :header
+                                phase = :testing
+                            elseif block.phase === :conclusion
+                                phase = :done
+                            end
+                        end
+                        block = nothing
+                    else
+                        push!(unparsed, "inside open $(block.kind): $l")
+                    end
+                    continue
+                end
+                if in_summary
+                    if isempty(strip(l))
+                        in_summary = false
+                    elseif occursin('|', l) || startswith(l, "  ") || startswith(l, "RNG of ")
+                        push!(events, (; kind = :test_summary, phase = :done, line = l))
+                    else
+                        in_summary = false
+                        push!(unparsed, l)
+                    end
+                    continue
+                end
+                isempty(l) && continue
+                if (m = match(sq_re, l)) !== nothing
+                    mark, wid, clock, verb, rest = m.captures
+                    !occursin(r" ·\s+· ", l) || push!(unparsed, "empty field in square line: $l")
+                    ok_mark = (mark == P.PRECOMPILE_MARK_WORKER && verb in ("UP", "EXIT")) ||
+                              (mark == P.PRECOMPILE_MARK_INFO && verb == "INFO") ||
+                              (mark == P.PRECOMPILE_MARK_PASSED && verb == "COMP" && occursin(" · PASS", rest)) ||
+                              (mark == P.PRECOMPILE_MARK_FAILED && verb == "COMP" && occursin(" · FAIL", rest)) ||
+                              (mark == P.PRECOMPILE_MARK_UNPRECOMPILABLE && verb == "COMP" && occursin(" · SKIP", rest))
+                    ok_mark || push!(unparsed, "mismatched square mark/verb: $l")
+                    push!(events, (; kind = :precompile_event, phase = :precompile, mark = String(mark),
+                                   worker = parse(Int, wid), clock = String(clock), verb = String(verb), rest = String(rest)))
+                elseif (m = match(pt_re, l)) !== nothing
+                    mark, wid, clock, verb, rest = m.captures
+                    !occursin(r" ·\s+· ", l) || push!(unparsed, "empty field in point line: $l")
+                    ok_mark = (mark == P.MARK_WORKER && verb in ("UP", "EXIT", "KILL", "LOST", "HOOK")) ||
+                              (mark == P.MARK_INFO && verb == "INFO") ||
+                              (mark == P.MARK_RUNNING && verb == "RUN") ||
+                              (mark == P.MARK_PASSED && verb == "DONE" && occursin(" · PASS ", rest)) ||
+                              (mark == P.MARK_FAILED && verb == "DONE" && occursin(r" · (FAIL|ERR|TIMEOUT|BROKEN)\b", rest)) ||
+                              (mark == P.MARK_SET_ASIDE && verb == "DONE" && occursin(r" · (SKIP|CANCELLED)\b", rest))
+                    ok_mark || push!(unparsed, "mismatched point mark/verb: $l")
+                    push!(events, (; kind = :test_event, phase = :testing, mark = String(mark),
+                                   worker = wid === nothing ? nothing : parse(Int, wid),
+                                   clock = String(clock), verb = String(verb), rest = String(rest)))
+                elseif (m = match(worker_raw_re, l)) !== nothing
+                    push!(events, (; kind = :worker_output, phase, worker = parse(Int, m.captures[1]), text = String(m.captures[2])))
+                elseif (m = match(item_raw_re, l)) !== nothing
+                    push!(events, (; kind = :item_output, phase = :testing, worker = parse(Int, m.captures[1]), text = String(m.captures[2])))
+                elseif startswith(l, "  [TEST] ")
+                    body = l[(ncodeunits("  [TEST] ") + 1):end]
+                    tag = if startswith(body, "precompiling ")
+                        phase = :precompile
+                        :precompile_start
+                    elseif startswith(body, "precompiled ")
+                        phase = :setup
+                        :precompile_end
+                    else
+                        phase
+                    end
+                    push!(events, (; kind = :test_line, phase = tag, text = body))
+                elseif startswith(l, "┌ [TEST] ")
+                    head = l[(ncodeunits("┌ [TEST] ") + 1):end]
+                    tag = if startswith(head, "precompiling ")
+                        phase = :precompile
+                        :precompile_start
+                    elseif startswith(head, "precompiled ")
+                        :precompile_end
+                    elseif occursin(r"^v\d", head)
+                        :header
+                    elseif startswith(head, "ran ") || startswith(head, "interrupted after ") || startswith(head, "stopped as hung after ")
+                        :conclusion
+                    else
+                        phase
+                    end
+                    block = (; kind = :test_block, phase = tag, head, body = String[])
+                elseif (m = match(item_block_re, l)) !== nothing
+                    block = (; kind = :item_block, phase, index = parse(Int, m.captures[1]),
+                             total = parse(Int, m.captures[2]), state = String(m.captures[3]),
+                             head = String(m.captures[4]), body = String[])
+                elseif (m = match(log_block_re, l)) !== nothing
+                    block = (; kind = :log_block, phase, level = String(m.captures[1]),
+                             head = String(m.captures[2]), body = String[])
+                elseif (m = match(log_one_re, l)) !== nothing
+                    push!(events, (; kind = :log_line, phase, level = String(m.captures[1]), text = String(m.captures[2])))
+                elseif startswith(l, "Test Summary:")
+                    in_summary = true
+                    push!(events, (; kind = :test_summary, phase = :done, line = l))
+                else
+                    push!(unparsed, l)
+                end
+            end
+            block === nothing || push!(unparsed, "unclosed block: $(block.kind)")
+            return events, unparsed
+        end
+
+        # 1. Multi-worker run with eager logs + monitor (the primary log captured above).
+        ev1, bad1 = parse_run_log(log)
+        @test isempty(bad1)
+        isempty(bad1) || @info "unparsed lines in multi-worker log" bad1
+        @test any(e -> e.kind === :test_block && e.phase === :header, ev1)
+        @test any(e -> e.kind === :test_block && e.phase === :conclusion, ev1)
+        @test count(e -> e.kind === :test_event && e.verb == "RUN", ev1) == 6
+        @test count(e -> e.kind === :test_event && e.verb == "DONE", ev1) == 6
+        @test all(e -> e.worker !== nothing, filter(e -> e.kind === :test_event, ev1))
+
+        # 2. Single-process (`workers = 0`) run with stale precompilation (package + setup without version)
+        #    and monitor enabled: precompile `COMP` and `⬜ INFO` both carry `w0`, missing version
+        #    renders as `-` (no empty ` ·  · `), and test lines omit `w0` consistently.
+        solo_dir = make_pkg("SoloParse")
+        setup_mod = string("SoloSetup", string(hash(solo_dir); base = 16))
+        mkpath(joinpath(solo_dir, "test", "testsetups"))
+        write(joinpath(solo_dir, "test", "testsetups", "$setup_mod.jl"), "module $setup_mod\nval() = 7\nend\n")
+        write(joinpath(solo_dir, "test", "a_test.jl"), """
+        @testitem "passes" begin
+            using $setup_mod
+            @test $setup_mod.val() == 7
+        end
+        @testitem "fails" begin
+            @test 1 == 2
+        end
+        """)
+        work_solo = mktempdir()
+        out_solo = joinpath(work_solo, "solo.log")
+        script_solo = joinpath(work_solo, "run.jl")
+        write(script_solo, """
+        push!(LOAD_PATH, $(repr(dirname(@__DIR__))))
+        using Runtests
+        try
+            Runtests.runtests($(repr(solo_dir)); workers=0, logs=:issues, monitor=true, monitor_interval=0)
+        catch
+        end
+        """)
+        open(out_solo, "w") do io
+            run(pipeline(ignorestatus(addenv(plain_julia(script_solo),
+                                             "RUNTESTS_RUNSTATE_DIR" => joinpath(work_solo, "runs")));
+                         stdout = io, stderr = io))
+        end
+        solo_log = read(out_solo, String)
+        # Filter out Pkg's own `Project`/`Manifest` resolution lines if `TestEnv` printed any.
+        solo_filtered = join(filter(l -> !occursin(r"^\s+(Project|Manifest) No packages ", l),
+                                    split(solo_log, '\n')), '\n')
+        ev2, bad2 = parse_run_log(solo_filtered)
+        @test isempty(bad2)
+        isempty(bad2) || @info "unparsed lines in solo log" bad2
+        comp_ev2 = filter(e -> e.kind === :precompile_event && e.verb == "COMP", ev2)
+        @test length(comp_ev2) >= 2
+        @test all(e -> e.worker == 0, filter(e -> e.kind === :precompile_event, ev2))
+        @test any(e -> occursin("testsetup", e.rest) && occursin(" · -", e.rest), comp_ev2)
+        @test count(e -> e.kind === :test_event && e.verb == "RUN", ev2) == 2
+        @test count(e -> e.kind === :test_event && e.verb == "DONE", ev2) == 2
+        @test all(e -> e.worker === nothing, filter(e -> e.kind === :test_event, ev2))
+        # Verify precompile `⬜ INFO` carries `w0` even under `workers = 0`.
+        p_solo, run_solo = P.prepare((solo_dir,); workers = 0, logs = :issues, monitor = false, announce = false)
+        run_solo_obj = P.Run(
+            p_solo, P.Queues(p_solo), P.Statuses(P.nitems(p_solo)), P.Slot[], "SoloParse", "r1",
+            work_solo, work_solo, "", String[work_solo], String[joinpath(work_solo, "i_")],
+            String[joinpath(work_solo, "a_")], P.ItemIdx[P.ItemIdx(1), P.ItemIdx(2)], String[],
+            falses(length(p_solo.profiles)), Int32(0), 12, ["\"passes\"", "\"fails\""],
+            ReentrantLock(), time(), nothing, nothing, Dict{P.ProfileIdx, String}(), zeros(Int32, 2),
+            0, 0, 0, 0.0, false, Task[], RuntestsWorkers.Worker[],
+            Vector{Union{Nothing, RuntestsWorkers.WorkerProcess}}(nothing, 1), ReentrantLock(),
+            Set{Int32}(), Tuple{P.ItemIdx, Int8}[], nothing, nothing, nothing, ReentrantLock(), Threads.threadid(),
+        )
+        m_solo = P.Monitor(run_solo_obj)
+        P.queue_started!(2, 0)
+        try
+            precomp_info = strip_ansi(P.status_line(m_solo))
+            @test startswith(precomp_info, P.PRECOMPILE_MARK_INFO * " w0 · ")
+            _, bad_info = parse_run_log(precomp_info)
+            @test isempty(bad_info)
+        finally
+            P.queue_ended!()
+        end
+        test_info = strip_ansi(P.status_line(m_solo))
+        @test startswith(test_info, P.MARK_INFO * " ") && !occursin(" w0 · ", test_info)
+        _, bad_tinfo = parse_run_log(test_info)
+        @test isempty(bad_tinfo)
+
+        # 3. Multi-worker run with mixed outcomes including timeout, skip_environment, and failure:
+        #    every `🔵 RUN` pairs with a `DONE` (including `🔴 DONE ... TIMEOUT`), skipped-env
+        #    items carry `w0 · ` in multi-worker runs, and every line parses cleanly.
+        mix_dir = make_pkg("MixParse",
+            "test/env_extra/Project.toml" => "[deps]\nTest = \"8dfed614-e22c-5e08-85e1-65c5234f0b40\"\n",
+            "test/env_extra/e_test.jl" => "@testitem \"env skipped\" begin\n    @test true\nend\n",
+            "test/a_test.jl" => """
+            @testitem "ok" begin
+                @test true
+            end
+            @testitem "times out" timeout=1 begin
+                sleep(30)
+                @test true
+            end
+            """)
+        work_mix = mktempdir()
+        out_mix = joinpath(work_mix, "mix.log")
+        script_mix = joinpath(work_mix, "run.jl")
+        write(script_mix, """
+        push!(LOAD_PATH, $(repr(dirname(@__DIR__))))
+        using Runtests
+        try
+            Runtests.runtests($(repr(mix_dir)); workers=1, logs=:issues, monitor=false,
+                              skip_environment=["test/env_extra"])
+        catch
+        end
+        """)
+        open(out_mix, "w") do io
+            run(pipeline(ignorestatus(addenv(plain_julia(script_mix),
+                                             "RUNTESTS_RUNSTATE_DIR" => joinpath(work_mix, "runs")));
+                         stdout = io, stderr = io))
+        end
+        mix_log = join(filter(l -> !occursin(r"^\s+(Project|Manifest) No packages ", l),
+                              split(read(out_mix, String), '\n')), '\n')
+        ev3, bad3 = parse_run_log(mix_log)
+        @test isempty(bad3)
+        isempty(bad3) || @info "unparsed lines in mixed log" bad3
+        dones3 = filter(e -> e.kind === :test_event && e.verb == "DONE", ev3)
+        @test length(dones3) == 3
+        @test all(e -> e.worker !== nothing, filter(e -> e.kind === :test_event, ev3))
+        @test any(e -> e.mark == P.MARK_PASSED && occursin("\"ok\"", e.rest), dones3)
+        @test any(e -> e.mark == P.MARK_FAILED && occursin("\"times out\"", e.rest) && occursin("TIMEOUT", e.rest), dones3)
+        @test any(e -> e.mark == P.MARK_SET_ASIDE && e.worker == 0 && occursin("\"env skipped\"", e.rest) && occursin("SKIP", e.rest), dones3)
+
+        # 4. Multi-line `say` wraps into a `┌ [TEST]` / `└` block with no orphan continuation lines.
+        multi_say = mktemp() do path, io
+            redirect_stdout(io) do
+                P.say(run_solo_obj, "still precompiling Alpha, Beta,\n  Gamma, Delta")
+            end
+            flush(io)
+            read(path, String)
+        end
+        ev4, bad4 = parse_run_log(multi_say)
+        @test isempty(bad4)
+        @test length(ev4) == 1 && ev4[1].kind === :test_block && ev4[1].head == "still precompiling Alpha, Beta,"
+        @test ev4[1].body == ["  Gamma, Delta"]
+
+        rm(work_solo; force = true, recursive = true)
+        rm(work_mix; force = true, recursive = true)
     end
 end

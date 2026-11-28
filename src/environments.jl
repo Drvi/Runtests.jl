@@ -912,9 +912,9 @@ function check_replayed_environment(run::Run)
     # Its path is the recording machine's, and its source may differ under the same one.
     if !isempty(by_path)
         prefix = "tracked by path, so not compared with the recorded run: "
-        msg = sprint(io -> print_wrapped_list(io, prefix, by_path;
-                                              width = wrap_columns(stdout; gutter = length(label_prefix())),
-                                              indent = " "^(length(label_prefix()) + 2)))
+        w = wrap_columns(stdout; gutter = 2)
+        msg = sprint(io -> print_wrapped_list(io, prefix, by_path; width = w, indent = "  ",
+                                              prefix_width = textwidth("[TEST] ") + textwidth(prefix)))
         say(run, chomp(msg))
     end
     if !isempty(recorded) && !any(has_env_diff, diff.envs)

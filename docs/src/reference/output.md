@@ -30,7 +30,7 @@ The lines of the step have the shape of the lines of the run, with a square for 
 
 The coordinator compiles for its own environment, as `w0`. Each other environment gets a helper process, `w1`, `w2` and so on. The helpers start with the step, and each one ends when the compiles of its environment are done. The `UP` line of a helper names the profiles, the environment and the Julia flags of its compiles. On the line of a helper, `maxrss` is the most memory that one of its compiles held. A stale cache that another compile builds first is reused. It takes its position and prints no line, so the positions of the printed lines can skip a number.
 
-A `COMP` line gives the position of the compile among the stale caches, the kind of the module, the package and its version, the outcome and the time. The kind is one of these:
+A `COMP` line gives the position of the compile among the stale caches, the kind of the module, the package and its version (`-` when a module such as a test setup has no version and another row in the step does), the outcome and the time. The kind is one of these:
 
 - `direct`: a project file of a tested package names the package. For an extension, a project file names the package of the extension.
 - `indirect`: no project file of a tested package names it. It compiles because another package loads it.
@@ -80,7 +80,7 @@ Workers, items and the run itself each print lines of one shape:
 ⚪ w0 · 14:52:16 · INFO · 0/6 · 0 failed · 0/2 workers · tree mem 920M (max 920M) · worker max 449M · mem 82% · cpu  5.5/18 · testing 0s
 ⚫ w1 · 14:52:16 · UP   · pid 35898 · threads 2,1
 🔵 w1 · 14:52:16 · RUN  · 1/6 · "slow thing" · at test/sub/b_test.jl:9
-🟢 w1 · 14:52:16 · DONE · 1/6 · "slow thing" · PASS ·  0.0s (94% compile) · tree max 0.3G
+🟢 w1 · 14:52:16 · DONE · 1/6 · "slow thing" · PASS ·  0.0s (94% compile) · worker max 0.3G
 ⚫ w1 · 14:52:16 · EXIT · pid 35898 · 3 items · 0.3s
 ```
 
@@ -97,7 +97,7 @@ Each line starts with a mark, the worker and the time. The worker is `w1`, `w2` 
 
 An `UP` line gives the process ID and the threads of the worker. It also says `sandbox` for the process of a sandboxed item, and gives the Julia flags of its profile. When an item of the run uses a profile other than `default`, the line names the profile of every worker. In a combined run, the line names the profile with its package, for example `profile default of B`. There, only the default profile of the first package has no name on the line. That package is the workspace root when the root has tests. When the run uses an environment directory, the line names the environment of the worker.
 
-A `RUN` line gives the item's start order in the run (`1/N`, `2/N`, …; retries keep the item's number), its name and its location. A `DONE` line repeats that number with the outcome, the time, the fraction of the time that was compilation, and memory. `tree max` is the most memory that the worker and the processes it started held together while the item ran. The run samples it five times a second, so a shorter item gets the memory at the last sample. `maxrss` is given in its place with `monitor = false`, or for an item that runs in the process of the run: it is the most memory that the process held since it started. On a timeout, Runtests probes the worker process tree's CPU usage briefly (~0.25 s) before signalling it and appends either `worker was idle (likely blocked or deadlocked)` (`< 5%` CPU) or `worker was active (<N>% CPU; slow or looping)` (`>= 5%` CPU) to both the `KILL` line and the failed-item block. The outcome is the result of the body of the item. A `HOOK` line after it names the `test_end` of a profile that failed, errored or timed out, with the item, the attempt and the cause. The details go in the log of the attempt. The outcome of the item does not change.
+A `RUN` line gives the item's start order in the run (`1/N`, `2/N`, …; retries keep the item's number), its name and its location. A `DONE` line repeats that number with the outcome, the time, the fraction of the time that was compilation, and memory. Outcomes decided by the coordinator (a timeout, a worker crash, or a stopped run) also emit a `DONE` line before their block, so every `RUN` pairs with a `DONE` (and skipped environment items emit `🟡 w0 · … · DONE · … · SKIP`). `worker max` is the most memory that the worker and the processes it started held together while the item ran. The run samples it five times a second, so a shorter item gets the memory at the last sample. `maxrss` is given in its place with `monitor = false`, or for an item that runs in the process of the run: it is the most memory that the process held since it started. On a timeout, Runtests probes the worker process tree's CPU usage briefly (~0.25 s) before signalling it and appends either `worker was idle (likely blocked or deadlocked)` (`< 5%` CPU) or `worker was active (<N>% CPU; slow or looping)` (`>= 5%` CPU) to both the `KILL` line and the failed-item block. The outcome is the result of the body of the item. A `HOOK` line after it names the `test_end` of a profile that failed, errored or timed out, with the item, the attempt and the cause. The details go in the log of the attempt. The outcome of the item does not change.
 
 ### The progress line
 
@@ -125,7 +125,7 @@ While the precompile step runs, the first two values count the stale caches in p
 An item that did not pass gets a block with its results, right after its `DONE` line:
 
 ```text
-🔴 w1 · 12:55:14 · DONE · 1/1 · "fails" · FAIL ·  0.0s (92% compile) · tree max 0.3G
+🔴 w1 · 12:55:14 · DONE · 1/1 · "fails" · FAIL ·  0.0s (92% compile) · worker max 0.3G
 ┌ [1/1] FAIL "fails"
 │ Test Failed at test/faults_test.jl:6
 │   Expression: 1 == 2
@@ -150,7 +150,7 @@ The block holds the failed tests, the output of the item under `Captured logs`, 
 The first line gives the number of items, the time, the workers and the outcome. Then comes one line for each stage of the run, with its time and memory:
 
 - `tree max` is the peak of the summed memory of every process that the run owns. These are the coordinator, the workers, and the processes that they start, for example Pkg or a process that a test starts.
-- `worker max` is the peak memory of any single worker together with the processes it started (matching `tree max` on `DONE` lines). All memory figures use base-10 units (`K` = 10³, `M` = 10⁶, `G` = 10⁹ bytes).
+- `worker max` is the peak memory of any single worker together with the processes it started (the same scope as `worker max` on `DONE` lines). All memory figures use base-10 units (`K` = 10³, `M` = 10⁶, `G` = 10⁹ bytes).
 - The list after it says which processes the peak covers, for example `coordinator + 8 workers + 3 spawned`.
 
 The `cpu` line gives two averages over the run, each a fraction of the CPU threads of the machine. The first is the use by the processes of the run. The second is the use by the whole machine. The difference shows how much CPU time other programs used. On Windows, only the use by the whole machine is given, because Windows keeps no total for the children of a process.
@@ -205,3 +205,24 @@ The table lists the items in the expected order of the run (or the exact recorde
 `Runtests.chores()` prints one block, with a line for each step. A step that takes longer than 3 seconds shows its duration on its line. [Maintain the suite](@ref chores) shows an example.
 
 `Runtests.chores_mono()` prints one block for all packages of a monorepo, with paths from the workspace root. The block also shows the groups of workers. [Run the suites of a monorepo](@ref monorepos) describes it.
+
+## Parsing run logs
+
+After stripping ANSI SGR sequences (when `--color=yes`), every line Runtests emits during a run falls into one of these unambiguous shapes, with ` · ` (`U+0020 U+00B7 U+0020`) separating non-empty fields:
+
+- **Precompile events (colored square preamble)** — always include `w<id>` (`w0` for the coordinator, `w1`… for helpers, including under `workers = 0`):
+  - `<square> w<id> · HH:MM:SS · <VERB> · <fields...>`
+  - Marks and verbs: `⬛` (`UP`, `EXIT`), `🟩` (`COMP … PASS`), `🟥` (`COMP … FAIL`), `🟨` (`COMP … SKIP`), `⬜` (`INFO`).
+- **Test-run events (colored circle preamble)** — include `w<id>` when `workers >= 1` (`w0` for the coordinator, `w1`… for workers) and omit it under `workers = 0`:
+  - `<circle> [w<id> · ]HH:MM:SS · <VERB> · <fields...>`
+  - Marks and verbs: `⚫` (`UP`, `EXIT`, `KILL`, `LOST`, `HOOK`), `🔵` (`RUN`), `🟢` (`DONE … PASS`), `🔴` (`DONE … FAIL|ERR|TIMEOUT|BROKEN`), `🟡` (`DONE … SKIP|CANCELLED`), `⚪` (`INFO`).
+- **Relayed worker and item output**:
+  - Outside an item: `⚫ w<id> · <text>` (no `HH:MM:SS · <VERB>` header).
+  - Inside an item (`logs = :eager`): `   w<id> · <text>` (three leading spaces).
+- **`[TEST]` lifecycle lines and blocks** — single-line `  [TEST] <text>` or bracketed `┌ [TEST] <head>` / `│ <line>` / `└ <line>` (multi-line notices wrap in brackets so continuation lines never lack a gutter). Their phase is inferred from their position in the run's lifetime:
+  - **Setup**: before precompiling (`reading test files…`, `found …`, `resolving …`, `instantiating …`, `replaying …`).
+  - **Precompile**: opened by `precompiling …`, optional `still precompiling …`, closed by `precompiled …`.
+  - **Run header**: `┌ [TEST] v<ver> · julia <ver> · …` opens the test phase.
+  - **Mid-run notices**: during testing (`stopping after … (failfast)`, `memory is …`, `artifacts of …`, `no test item has finished …`, `interrupted; killed …`).
+  - **Run conclusion**: `┌ [TEST] ran …` / `interrupted after …` / `stopped as hung after …` closes the test phase, followed by `Test`'s `Test Summary:` table.
+- **Failure and log blocks**: `┌ [i/N] <STATE> "<name>"[ · <note>]` / `│ …` / `└ @ <location>` (matching the `[i/N]` position from the preceding `COMP` or `DONE` line), plus standard Julia `ConsoleLogger` brackets (`┌ Warning: …` / `└ @ …`).

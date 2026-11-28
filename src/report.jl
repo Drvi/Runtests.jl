@@ -831,8 +831,16 @@ function styled(@nospecialize(f))::String
     return String(take!(buf))
 end
 
-# A line the run says about itself.
-say(run, parts...) = printline(run, string(label_prefix(), parts...))
+# A line the run says about itself. Multi-line messages are drawn in a bracket so
+# continuation lines never float without a prefix.
+function say(run, parts...)
+    text = string(parts...)
+    nl = findfirst('\n', text)
+    nl === nothing && return printline(run, string(label_prefix(), text))
+    head = SubString(text, 1, prevind(text, nl))
+    body = SubString(text, nextind(text, nl))
+    return print_label_block(run, head, body)
+end
 
 # A line of a worker's life, `UP`, `EXIT` and the like, under `mark`.
 function lifecycle_line(run, mark::AbstractString, id::Union{Nothing, Integer}, state::AbstractString, text::AbstractString)
@@ -893,9 +901,9 @@ function _item_line(slot_id::Union{Nothing, Int}, i::Int, total::Int, shown::Str
         # Rounded to a tenth inside `print_1dp`, without a string.
         print(io, FIELD); print_1dp(io, how.elapsed_ns / 1.0e9, TIME_WIDTH - 1)
         print(io, "s ("); print_int(io, pct, 2); print(io, "% compile)")
-        # `tree max`: the worker with what it started, over the attempt; `maxrss`: one
-        # process, since it started.
-        print(io, FIELD, get(how, :tree, false) ? "tree max " : "maxrss ")
+        # `worker max`: the worker with what it started, over the attempt (same scope as
+        # `worker max` on `INFO` and in the closing block); `maxrss`: one process, since it started.
+        print(io, FIELD, get(how, :tree, false) ? "worker max " : "maxrss ")
         print_1dp(io, how.maxrss / 1.0e9); write(io, UInt8('G'))
     else
         print(io, "at ")

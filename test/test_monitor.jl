@@ -338,12 +338,12 @@ end
             (states, run, _), out = capture_run(() -> run_states(dir; workers = 1, logs = :issues, monitor = true))
             @test states["starts a big process"] === Runtests.Private.PASSED
             if Runtests.Private.Platform.PER_PROCESS_OK[]
-                done = match(r"DONE .* tree max +([0-9.]+)G", out)
+                done = match(r"DONE .* worker max +([0-9.]+)G", out)
                 @test done !== nothing && parse(Float64, done[1]) >= 0.35
                 rs = Runtests.Private.read_run_state(run.runstate.path)
                 @test only(rs.statuses).peak_rss_mb >= 350
                 # `worker max` in the summary and monitor stats is the worker subtree peak
-                # (worker + spawned child), matching `tree max` on the `DONE` line.
+                # (worker + spawned child), matching `worker max` on the `DONE` line.
                 @test run.monitor.stats.peak_worker_bytes >= 350_000_000
                 @test round(run.monitor.stats.peak_worker_bytes / 1.0e9; digits = 1) >= parse(Float64, done[1])
                 summary = sprint(io -> print_memory_summary(io, run.monitor))
@@ -1369,5 +1369,30 @@ end
         end
         info_lines = filter(l -> startswith(l, Runtests.Private.MARK_INFO * " "), collect(eachsplit(out, '\n')))
         @test length(info_lines) == 2
+    end
+
+    @testset "stop_monitor! wakes monitor_loop promptly without waiting out the interval" begin
+        _, run = shared_basic_w1()
+        saved_mon = run.monitor
+        try
+            m = run.monitor = Monitor(run; interval = 10.0)
+            _, out = capture_run() do
+                start_monitor!(m)
+                # Wait until the monitor task has entered `wait_interval` and installed its timer.
+                deadline = time() + 5.0
+                while time() < deadline
+                    has_timer = @lock m.stop_lock m.stop_timer !== nothing
+                    has_timer && break
+                    sleep(0.005)
+                end
+                t0 = time()
+                stop_monitor!(m)
+                @test time() - t0 < 2.0
+            end
+            @test !occursin("resource monitor stopped", out)
+            @test (@lock m.stop_lock m.stop_timer === nothing)
+        finally
+            run.monitor = saved_mon
+        end
     end
 end

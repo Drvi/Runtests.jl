@@ -208,8 +208,11 @@ end
     @test states["overruns"] === TIMEDOUT
     lines = collect(eachsplit(out, '\n'))
     @test any(l -> occursin("· KILL", l), lines)
-    # The worker's own verdict for the abandoned item never reaches the log.
-    @test !any(l -> occursin("· DONE", l) && occursin("overruns", l), lines)
+    # The worker's own verdict for the abandoned item never reaches the log; the
+    # coordinator records the timeout with a single 🔴 DONE line instead.
+    overruns_dones = filter(l -> occursin("· DONE", l) && occursin("overruns", l), lines)
+    @test length(overruns_dones) == 1
+    @test startswith(only(overruns_dones), Runtests.Private.MARK_FAILED * " ") && occursin("TIMEOUT", only(overruns_dones))
     @test !any(l -> occursin("PASS", l) && occursin("overruns", l), lines)
     # ...and a late reply is an expected end to a timeout, not a broken connection.
     @test !occursin("protocol error", out)

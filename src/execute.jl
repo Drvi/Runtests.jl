@@ -121,13 +121,16 @@ struct Statuses
     # The latest attempt whose outcome is recorded, 0 for none: a skip after a failure
     # leaves `attempt` at the failure's, and is recorded all the same.
     recorded::Vector{Int8}
+    # The latest attempt whose DONE line has been written (guarded by `run.printer`),
+    # so a synthetic failure emits a DONE line iff the worker did not already emit one.
+    done_printed::Vector{Int8}
 end
 
 Statuses(n::Integer) = Statuses(
     falses(n), falses(n), fill(UNSEEN, n), zeros(Float32, n), zeros(Int8, n), fill(SlotIdx(0), n),
     zeros(Int32, n), zeros(Int16, n), zeros(Float32, n), zeros(Float32, n),
     Vector{Union{Nothing, Test.AbstractTestSet}}(nothing, n), zeros(UInt8, n),
-    zeros(Float32, n), zeros(Float32, n), zeros(Float32, n), zeros(Int8, n)
+    zeros(Float32, n), zeros(Float32, n), zeros(Float32, n), zeros(Int8, n), zeros(Int8, n)
 )
 
 # A verdict an attempt decided: passed, failed, errored, timed out or broken. A skip or
@@ -1409,8 +1412,14 @@ end
 
 # Assign the item's start-order number and write its RUN/DONE line under the same
 # `printer` lock so first-attempt RUN lines always appear in strict 1..N order.
-function print_item_line(run::Run, slot_id, i::Integer, attempt::Integer, how)
+function print_item_line(run::Run, slot_id, i::Integer, attempt::Integer, how; only_if_unprinted::Bool = false)
     @lock run.printer begin
+        if how !== nothing
+            if only_if_unprinted && run.statuses.done_printed[i] >= attempt
+                return nothing
+            end
+            run.statuses.done_printed[i] = max(run.statuses.done_printed[i], Int8(attempt))
+        end
         n = run_number!(run, ItemIdx(i))
         return printline(run, item_line(run, slot_id, i, n, attempt, how))
     end
@@ -1955,7 +1964,8 @@ function attempt_skipped!(run::Run, _, i::ItemIdx, attempt::Int8, _)
     Test.record(ts, Test.Broken(:skipped, p.items.name[i]))
     ended = time()
     finished_at!(ts, ended)
-    print_item_line(run, nothing, i, attempt, (; state = SKIPPED, elapsed_ns = 0, compile_ns = 0, maxrss = 0))
+    print_item_line(run, single_process(p) ? nothing : 0, i, attempt,
+                    (; state = SKIPPED, elapsed_ns = 0, compile_ns = 0, maxrss = 0))
     record!(run, i, SlotIdx(0), attempt, SKIPPED, ts, RuntestsWorkers.PerfStats(), true,
             start_off, Int32(0), Int16(0),
             string("the run skips ", environment_name(p.profiles[p.items.profile[i]].environment)); ended)
@@ -2470,11 +2480,17 @@ next_attempt_where(p::Plan, i::ItemIdx) =
     single_process(p) && !needs_worker(p, i) ? "in this process" : "on the same worker"
 
 # `peak_rss`: what the monitor sampled of the attempt, which no worker reported.
-record_error!(run::Run, i::ItemIdx, slot::Slot, attempt::Int8, state::ItemState, msg::AbstractString,
-              start_off::Float32, pid::Int32, seq::Int16;
-              ended::Float64 = time(), artifacts::UInt8 = 0x00, peak_rss::Union{Nothing, Int64} = nothing) =
-    record!(run, i, slot.id, attempt, state, error_testset(run, i, msg, start_off, ended),
-            RuntestsWorkers.PerfStats(), true, start_off, pid, seq, msg; ended, artifacts, peak_rss)
+function record_error!(run::Run, i::ItemIdx, slot::Slot, attempt::Int8, state::ItemState, msg::AbstractString,
+                       start_off::Float32, pid::Int32, seq::Int16;
+                       ended::Float64 = time(), artifacts::UInt8 = 0x00, peak_rss::Union{Nothing, Int64} = nothing)
+    elapsed_ns = UInt64(round(Int64, max(0.0, ended - run.t0 - start_off) * 1.0e9))
+    maxrss = something(peak_rss, Int64(0))
+    slot_id = single_process(run.plan) ? nothing : Int(slot.id)
+    how = (; state, elapsed_ns, compile_ns = UInt64(0), maxrss, tree = peak_rss !== nothing && peak_rss > 0)
+    print_item_line(run, slot_id, i, attempt, how; only_if_unprinted = true)
+    return record!(run, i, slot.id, attempt, state, error_testset(run, i, msg, start_off, ended),
+                   RuntestsWorkers.PerfStats(), true, start_off, pid, seq, msg; ended, artifacts, peak_rss)
+end
 
 # The testset of an outcome the run decided: one error saying why, at the item's
 # own line, so the summary and the verdict count it like any other error.

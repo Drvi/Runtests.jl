@@ -163,6 +163,8 @@ mutable struct Monitor
     @atomic reading::Reading
     task::Union{Nothing, Task}
     @atomic stop::Bool
+    const stop_lock::ReentrantLock
+    stop_timer::Union{Nothing, Timer}
     # Something else owns the terminal for a moment; sampling carries on, drawing
     # does not.
     @atomic quiet::Bool
@@ -308,7 +310,7 @@ function Monitor(run; interval = 0.2, print_interval = 30.0)
     return Monitor(
         run, stats, Sample(),
         Reading(Sample(), 0, 0, 0, entered, zeros(Int64, n), zeros(Int32, n), zeros(Int64, n), zeros(Int64, n), zeros(Int64, n)),
-        nothing, false, false, false,
+        nothing, false, ReentrantLock(), nothing, false, false,
         PHASE_SETUP, interval, print_interval, tty, terminal_columns(tty),
         zeros(Int64, n), zeros(Int32, n), zeros(Int64, n), zeros(Int64, n), zeros(Int64, n),
         Int32[], Dict{Int32, Int64}(), Dict{Int32, Int64}(),
@@ -418,6 +420,11 @@ function stop_monitor!(m::Union{Nothing, Monitor})
         @atomic m.stop = true
         clear_status_line(m)
     end
+    # Wake `monitor_loop` out of its interval wait instead of sleeping up to `m.interval`.
+    @lock m.stop_lock begin
+        t = m.stop_timer
+        t === nothing || close(t)
+    end
     task = m.task
     task === nothing || (
         try
@@ -428,12 +435,33 @@ function stop_monitor!(m::Union{Nothing, Monitor})
     return nothing
 end
 
+function wait_interval(m::Monitor)
+    t = @lock m.stop_lock begin
+        (@atomic m.stop) && return nothing
+        timer = Timer(max(m.interval, 0.0))
+        m.stop_timer = timer
+        timer
+    end
+    try
+        wait(t)
+    catch e
+        # `close(t)` from `stop_monitor!` wakes `wait(t)` by throwing `EOFError`.
+        e isa EOFError || rethrow()
+    finally
+        @lock m.stop_lock begin
+            m.stop_timer === t && (m.stop_timer = nothing)
+        end
+        close(t)
+    end
+    return nothing
+end
+
 function monitor_loop(m::Monitor)
-    while !m.stop
+    while !(@atomic m.stop)
         sample!(m)
         maybe_print(m)
         guard!(m)
-        sleep(m.interval)
+        wait_interval(m)
     end
     sample!(m)
     return nothing
@@ -687,8 +715,10 @@ function print_status_line(io::IO, m::Monitor)
     done = queued > 0 ? (@atomic QUEUE_PROGRESS.done) : (@atomic run.ndone)
     failed = queued > 0 ? (@atomic QUEUE_PROGRESS.failed) : (@atomic run.nonpass)
     # The same shape as every other line in the log; `w0` is the coordinator.
+    # Precompile lines always carry `w0`/`w<k>` (matching `COMP` and helper `UP`/`EXIT`),
+    # even under `workers = 0`.
     solo = single_process(run.plan)
-    print_line_head(io, queued > 0 ? PRECOMPILE_MARK_INFO : MARK_INFO, solo ? nothing : 0, clock_text(m))
+    print_line_head(io, queued > 0 ? PRECOMPILE_MARK_INFO : MARK_INFO, (queued > 0 || !solo) ? 0 : nothing, clock_text(m))
     print_word(io, "INFO")
     print_int(io, done, ndigits(total))
     write(io, UInt8('/'))
@@ -743,7 +773,7 @@ function print_status_line(io::IO, m::Monitor)
             print_bytes(io, r.peak_total)
             write(io, UInt8(')'))
             # The largest any one worker subtree (worker + spawned children) has been,
-            # matching the `tree max` figure printed on DONE lines.
+            # matching the `worker max` figure printed on DONE lines.
             if r.peak_worker > 0
                 print(io, " · worker max ")
                 print_bytes(io, r.peak_worker, TOTAL_WIDTH)
@@ -1022,6 +1052,7 @@ function setup_quiet(m::Monitor, now::Float64 = time())
 end
 
 function maybe_print(m::Monitor)
+    (@atomic m.quiet) && return nothing
     now = time()
     s = m.last_sample
     if m.tty

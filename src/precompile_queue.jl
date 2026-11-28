@@ -1304,10 +1304,9 @@ function watch_precompile_reminder(qr::QueueRun)
             names = compiling_names()
             if !isempty(names)
                 prefix = "still precompiling "
-                gutter = length(label_prefix())
-                w = wrap_columns(stdout; gutter)
-                cont = " "^(gutter + (textwidth(prefix) <= max(w ÷ 2, 24) ? textwidth(prefix) : 2))
-                msg = sprint(io -> print_wrapped_list(io, prefix, names; width = w, indent = cont))
+                w = wrap_columns(stdout; gutter = 2)
+                msg = sprint(io -> print_wrapped_list(io, prefix, names; width = w, indent = "  ",
+                                                      prefix_width = textwidth("[TEST] ") + textwidth(prefix)))
                 say(qr.run, chomp(msg))
                 qr.reminded = true
             end
@@ -1650,10 +1649,11 @@ function report_job(run::Run, q::PrecompileQueue, i::Int, helper::Integer, statu
         pad_to(io, width, textwidth(shown))
         if vwidth > 0
             v = version_text(version)
-            print(io, FIELD, v)
+            shown_v = isempty(v) ? "-" : v
+            print(io, FIELD, shown_v)
             # A name longer than its column has pushed the version out of its own:
             # padding what nothing aligns under only lengthens the line.
-            textwidth(shown) > width || pad_to(io, vwidth, textwidth(v))
+            textwidth(shown) > width || pad_to(io, vwidth, textwidth(shown_v))
         end
         print(io, FIELD)
         print_colored(io, word, STATE_WIDTH, color)

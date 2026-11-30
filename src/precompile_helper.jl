@@ -230,10 +230,12 @@ end
 
 # Julia's own precompiler compiles a package that has dependencies with
 # `--compiled-modules=strict` from 1.13: a dependency without a cache is then an error
-# in the compile process, not a compile of its own there, one at a time. From 1.13 it
-# also hands the compile process the cache file of each dependency (`preresolved`),
-# so that it loads the files the cache was found fresh against.
+# in the compile process, not a compile of its own there, one at a time. From 1.13.2
+# `Base.compilecache` also accepts `preresolved`, handing the compile process the cache
+# file of each dependency so that it loads the files the cache was found fresh against.
 const STRICT = VERSION >= v"1.13.0-"
+const SOURCE_TYPE = isdefined(Base, :PkgLoadSpec) ? Base.PkgLoadSpec : String
+const HAS_PRERESOLVED = hasmethod(Base.compilecache, Tuple{Base.PkgId, SOURCE_TYPE, IO, IO, Bool}, (:preresolved,))
 preresolved(cachepath_cache::Dict{Base.PkgId, Vector{String}}) =
     Pair{Base.PkgId, String}[k => first(v) for (k, v) in cachepath_cache if !isempty(v)]
 
@@ -276,7 +278,7 @@ function compile(pkg::Base.PkgId, args::Cmd, flags::Base.CacheFlags;
         build() = with_cache_lock(pkg, flags) do
             p = fresh()
             p === nothing || return (:fresh, p)
-            kw = STRICT ? (; preresolved = preresolved(cachepath_cache)) : (;)
+            kw = HAS_PRERESOLVED ? (; preresolved = preresolved(cachepath_cache)) : (;)
             # `keep_loaded_modules = false` for fresh worker processes so they are not
             # held to whatever this process loaded; `true` for in-process (`workers = 0`)
             # compiles so caches match the builds already loaded here.

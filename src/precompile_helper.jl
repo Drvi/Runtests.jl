@@ -121,7 +121,8 @@ function freshest_path(pkg::Base.PkgId, flags::Base.CacheFlags;
                        found::Dict{Base.PkgId, Vector{String}} = Dict{Base.PkgId, Vector{String}}(),
                        flag_bytes::Dict{String, Int} = Dict{String, Int}(),
                        sourcepath::Union{Nothing, String} = nothing,
-                       cachepaths::Union{Nothing, Vector{String}} = nothing)
+                       cachepaths::Union{Nothing, Vector{String}} = nothing,
+                       ignore_loaded::Bool = true)
     # The package's own files from the depot, whatever `cachepath_cache` holds for it,
     # built for `flags`: Julia's check rejects a file of other flags only once it has
     # parsed the whole of its header, most of what a check costs, again for every set
@@ -139,10 +140,10 @@ function freshest_path(pkg::Base.PkgId, flags::Base.CacheFlags;
         # From 1.13 the checksum of each image file is left out: reading every image is
         # most of the cost of the check, and Julia checks it when a worker loads the image.
         @static if isdefined(Base, :compilecache_freshest_path)
-            return Base.compilecache_freshest_path(pkg; ignore_loaded = true, stale_cache, cachepath_cache,
+            return Base.compilecache_freshest_path(pkg; ignore_loaded, stale_cache, cachepath_cache,
                                                    cachepaths = matching, flags, verify_checksums = false, kw...)
         else
-            return Base.compilecache_path(pkg; ignore_loaded = true, stale_cache, cachepath_cache,
+            return Base.compilecache_path(pkg; ignore_loaded, stale_cache, cachepath_cache,
                                           cachepaths = matching, flags, kw...)
         end
     catch e
@@ -261,7 +262,8 @@ compile that did not build.
 """
 function compile(pkg::Base.PkgId, args::Cmd, flags::Base.CacheFlags;
                  strict::Bool = false, loadable_exts::Union{Nothing, Vector{Base.PkgId}} = nothing,
-                 cachepath_cache::Dict{Base.PkgId, Vector{String}} = Dict{Base.PkgId, Vector{String}}())
+                 cachepath_cache::Dict{Base.PkgId, Vector{String}} = Dict{Base.PkgId, Vector{String}}(),
+                 keep_loaded_modules::Bool = false)
     t0 = time()
     # Julia writes why a module would not precompile to the stream it is given, and
     # throws an exception saying only that it failed; both go in the text.
@@ -270,14 +272,15 @@ function compile(pkg::Base.PkgId, args::Cmd, flags::Base.CacheFlags;
     try
         source = package_source(pkg)
         source === nothing && throw(ArgumentError("$pkg not found during precompilation"))
-        fresh() = freshest_path(pkg, flags; cachepath_cache)
+        fresh() = freshest_path(pkg, flags; cachepath_cache, ignore_loaded = !keep_loaded_modules)
         build() = with_cache_lock(pkg, flags) do
             p = fresh()
             p === nothing || return (:fresh, p)
             kw = STRICT ? (; preresolved = preresolved(cachepath_cache)) : (;)
-            # Without this process's modules (`false`): the child would be held to the
-            # builds of them loaded here.
-            c = Base.compilecache(pkg, source, out, out, false;
+            # `keep_loaded_modules = false` for fresh worker processes so they are not
+            # held to whatever this process loaded; `true` for in-process (`workers = 0`)
+            # compiles so caches match the builds already loaded here.
+            c = Base.compilecache(pkg, source, out, out, keep_loaded_modules;
                                   flags = strict && STRICT ? `$args --compiled-modules=strict` : args,
                                   cacheflags = flags, loadable_exts, kw...)
             # Returned, not thrown: the module cannot be precompiled, as a module that

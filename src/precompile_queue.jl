@@ -912,7 +912,8 @@ end
 # helper answers it (`build!`). `caches` holds the cache files that the compiles of each
 # set of flags are held to, seeded with `env_seeds` and updated by `upstream` and the job.
 function build_here!(caches::Dict{Int, Dict{Base.PkgId, Vector{String}}}, q::PrecompileQueue, i::Int, upstream,
-                     paths::Vector{Union{Nothing, String}}, env_seeds::Vector{Pair{Base.PkgId, String}})::HelperReply
+                     paths::Vector{Union{Nothing, String}}, env_seeds::Vector{Pair{Base.PkgId, String}};
+                     keep_loaded_modules::Bool = false)::HelperReply
     job = q.jobs[i]
     cache = get!(caches, job.config) do
         seeded = Dict{Base.PkgId, Vector{String}}()
@@ -929,7 +930,8 @@ function build_here!(caches::Dict{Int, Dict{Base.PkgId, Vector{String}}}, q::Pre
     snapshot = copy(cache)
     args, flags = q.configs[job.config]
     s, seconds, path, _, text = PrecompileHelper.compile(job.pkg, args, flags; strict = job.strict,
-                                                         loadable_exts = job.exts, cachepath_cache = snapshot)
+                                                         loadable_exts = job.exts, cachepath_cache = snapshot,
+                                                         keep_loaded_modules)
     path_s = path === nothing ? nothing : (path isa String ? path : String(path)::String)
     path_s === nothing || (cache[job.pkg] = [path_s])
     # No peak memory: the children of this process are its test workers too.
@@ -1049,27 +1051,36 @@ function worker_pinned_caches(flags::Base.CacheFlags; solo::Bool,
 end
 
 """
-    fresh_paths(q, order; solo = false) -> (paths, seeds)
+    fresh_paths(q, order; solo = false, own = 0) -> (paths, seeds, work)
 
 The fresh cache file of each job of `q`, or `nothing`, asked in this process in the
 order `order`, where each job comes after what it waits for, together with the validated
-worker-pinned dependency caches (`seeds[(env, config)]`) to pass as `preresolved` when
-compiling stale jobs. As in Julia's precompiler, each job is held to the files found for
-the jobs it waits for in the same project and under the same flags, so a job that waits
-for a stale one is stale as well: compiled again, that one replaces the build its cache
-was made against.
+pinned dependency caches (`seeds[(env, config)]`) to pass as `preresolved` when compiling
+stale jobs, and `work::BitVector` indicating which jobs need compiling. As in Julia's
+precompiler, each job is held to the files found for the jobs it waits for in the same
+project and under the same flags, so a job that waits for a stale one is stale as well:
+compiled again, that one replaces the build its cache was made against.
+
+For jobs that will load directly into this process (`solo && job.env == own` under this
+process's cache flags), freshness and dependency seeding observe `Base.loaded_modules`
+rather than ignoring loaded modules, and modules already loaded here are left out of
+`work` so downstream packages and test setups compile against the exact builds this
+process holds.
 """
-function fresh_paths(q::PrecompileQueue, order::Vector{Int}; solo::Bool = false)
-    paths = Vector{Union{Nothing, String}}(nothing, length(q.jobs))
-    caches = Dict{Tuple{String, Base.CacheFlags}, Dict{Base.PkgId, Vector{String}}}()
-    verdicts = Dict{Tuple{String, Base.CacheFlags}, Dict{Base.StaleCacheKey, Bool}}()
-    seeded_by_key = Dict{Tuple{String, Base.CacheFlags}, Vector{Pair{Base.PkgId, String}}}()
+function fresh_paths(q::PrecompileQueue, order::Vector{Int}; solo::Bool = false, own::Int = 0)
+    n = length(q.jobs)
+    paths = Vector{Union{Nothing, String}}(nothing, n)
+    work = falses(n)
+    caches = Dict{Tuple{String, Base.CacheFlags, Bool}, Dict{Base.PkgId, Vector{String}}}()
+    verdicts = Dict{Tuple{String, Base.CacheFlags, Bool}, Dict{Base.StaleCacheKey, Bool}}()
+    seeded_by_key = Dict{Tuple{String, Base.CacheFlags, Bool}, Vector{Pair{Base.PkgId, String}}}()
     seeds = Dict{Tuple{Int, Int}, Vector{Pair{Base.PkgId, String}}}()
     # The depot's cache files of each package, and the flags each was built for: the
     # same whatever the environment and the flags asked for.
     found, flag_bytes = Dict{Base.PkgId, Vector{String}}(), Dict{String, Int}()
     original_project, original_path, original_cache = Base.active_project(), copy(LOAD_PATH), Base.LOADING_CACHE[]
     current = 0
+    default_flags = Base.CacheFlags()
     try
         for i in order
             job = q.jobs[i]
@@ -1086,43 +1097,66 @@ function fresh_paths(q::PrecompileQueue, order::Vector{Int}; solo::Bool = false)
                 current = job.env
             end
             flags = last(q.configs[job.config])
-            key = (env.project, flags)
+            use_loaded = solo && job.env == own && flags == default_flags
+            key = (env.project, flags, use_loaded)
             cache = get!(Dict{Base.PkgId, Vector{String}}, caches, key)
             verdict = get!(Dict{Base.StaleCacheKey, Bool}, verdicts, key)
             env_seeds = get!(seeded_by_key, key) do
                 out = Pair{Base.PkgId, String}[]
-                # Resolved inside `env` itself: a worker boots directly in `env`'s project
-                # and load path, so `Runtests` loads against `env`'s own package versions.
-                for (dep, cp) in worker_pinned_caches(flags; solo, found, flag_bytes)
-                    PrecompileHelper.package_source(dep) === nothing && continue
-                    ok = PrecompileHelper.freshest_path(dep, flags; stale_cache = verdict,
-                                                        cachepath_cache = cache, found, flag_bytes,
-                                                        cachepaths = String[cp])
-                    ok === nothing && continue
-                    cache[dep] = String[ok]
-                    push!(out, dep => ok)
+                if use_loaded
+                    # Every non-sysimage module already loaded in this process is fixed for
+                    # `workers = 0`: seed its loaded cache file so dependents compile against
+                    # the same build_id this process holds.
+                    for (dep, mod) in Base.loaded_modules
+                        (mod === Main || mod === Core || mod === Base || Base.in_sysimage(dep)) && continue
+                        origin = get(Base.pkgorigins, dep, nothing)
+                        (origin !== nothing && origin.cachepath !== nothing && isfile(origin.cachepath)) || continue
+                        cache[dep] = String[origin.cachepath]
+                        push!(out, dep => origin.cachepath)
+                    end
+                else
+                    # Resolved inside `env` itself: a worker boots directly in `env`'s project
+                    # and load path, so `Runtests` loads against `env`'s own package versions.
+                    for (dep, cp) in worker_pinned_caches(flags; solo = false, found, flag_bytes)
+                        PrecompileHelper.package_source(dep) === nothing && continue
+                        ok = PrecompileHelper.freshest_path(dep, flags; stale_cache = verdict,
+                                                            cachepath_cache = cache, found, flag_bytes,
+                                                            cachepaths = String[cp])
+                        ok === nothing && continue
+                        cache[dep] = String[ok]
+                        push!(out, dep => ok)
+                    end
                 end
                 out
             end
             seeds[(job.env, job.config)] = env_seeds
-            # A dependency already validated from `env_seeds` stays pinned to that build.
-            seeded = get(cache, job.pkg, nothing)
-            path = if seeded !== nothing && !isempty(seeded)
-                first(seeded)
+            if use_loaded && haskey(Base.loaded_modules, job.pkg)
+                # Already loaded in this process: `workers = 0` cannot reload another build.
+                seeded = get(cache, job.pkg, nothing)
+                paths[i] = (seeded !== nothing && !isempty(seeded)) ? first(seeded) : nothing
+                work[i] = false
             else
-                PrecompileHelper.freshest_path(job.pkg, flags;
-                                               stale_cache = verdict,
-                                               cachepath_cache = cache, found, flag_bytes)
+                # A dependency already validated from `env_seeds` stays pinned to that build.
+                seeded = get(cache, job.pkg, nothing)
+                path = if seeded !== nothing && !isempty(seeded)
+                    first(seeded)
+                else
+                    PrecompileHelper.freshest_path(job.pkg, flags;
+                                                   ignore_loaded = !use_loaded,
+                                                   stale_cache = verdict,
+                                                   cachepath_cache = cache, found, flag_bytes)
+                end
+                cache[job.pkg] = path === nothing ? String[] : String[path]
+                paths[i] = path
+                work[i] = path === nothing
             end
-            cache[job.pkg] = path === nothing ? String[] : String[path]
-            paths[i] = path
         end
     finally
         Base.LOADING_CACHE[] = original_cache
         copy!(LOAD_PATH, original_path)
         Base.set_active_project(original_project)
     end
-    return paths, seeds
+    return paths, seeds, work
 end
 
 # UI metadata (package versions and direct/indirect/testsetup labels), computed lazily
@@ -1281,8 +1315,10 @@ function run_queue_job!(qr::QueueRun, i::Int)
     compiling_started(i, job.name)
     redraw_queue(qr)
     env_seeds = get(qr.seeds, (job.env, job.config), Pair{Base.PkgId, String}[])
+    keep_loaded = single_process(qr.run.plan) && last(q.configs[job.config]) == Base.CacheFlags()
     s, seconds, path, rss, text = try
-        h === nothing ? build_here!(qr.here_caches, q, i, qr.upstream[i], qr.paths, env_seeds) :
+        h === nothing ? build_here!(qr.here_caches, q, i, qr.upstream[i], qr.paths, env_seeds;
+                                    keep_loaded_modules = keep_loaded) :
             build!(h, q, i, qr.upstream[i], qr.paths, env_seeds)
     finally
         compiling_ended(i)
@@ -1331,13 +1367,12 @@ function run_queue(run::Run, q::PrecompileQueue)
     t0 = time()
     n = length(q.jobs)
     order = queue_order!(q.jobs)
-    paths, seeds = fresh_paths(q, order; solo = single_process(run.plan))
-    work = BitVector(paths[i] === nothing for i in 1:n)
-    status, texts = fill(:fresh, n), fill("", n)
-    any(work) || return status, texts
     # This process's environment among the queue's, or 0 for none.
     own = something(findfirst(env -> env.project == something(Base.active_project(), "") && env.load_path == LOAD_PATH,
                               q.envs), 0)
+    paths, seeds, work = fresh_paths(q, order; solo = single_process(run.plan), own)
+    status, texts = fill(:fresh, n), fill("", n)
+    any(work) || return status, texts
     # Its hooks are the lock on a cache file, as in a helper.
     any(i -> work[i] && q.jobs[i].env == own, 1:n) && Base.require(PrecompileHelper.FILEWATCHING)
     total = count(work)

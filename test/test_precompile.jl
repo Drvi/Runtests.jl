@@ -926,3 +926,113 @@ end
     @test all(==(PASSED), values(states2))
     @test !occursin("COMP ·", out2)
 end
+
+@testset "workers = 0 precompiles packages and test setups against already-loaded modules" begin
+    work = mktempdir()
+    u_dep = next_uuid()
+    u_pkg = next_uuid()
+    u_setup = next_uuid()
+    # Two different versions of `DepA` with the same UUID: `MyPkg` tests against v0.1.0,
+    # while the caller's process already has v0.2.0 loaded (just like a REPL or `Runtests`
+    # holding a different version of a shared dependency such as `PrecompileTools`).
+    mkpath(joinpath(work, "DepA_v1", "src"))
+    write(joinpath(work, "DepA_v1", "Project.toml"), "name = \"DepA\"\nuuid = \"$u_dep\"\nversion = \"0.1.0\"\n")
+    write(joinpath(work, "DepA_v1", "src", "DepA.jl"), "module DepA\nf() = 42\nend\n")
+    mkpath(joinpath(work, "OtherEnv", "DepA_v2", "src"))
+    write(joinpath(work, "OtherEnv", "DepA_v2", "Project.toml"), "name = \"DepA\"\nuuid = \"$u_dep\"\nversion = \"0.2.0\"\n")
+    write(joinpath(work, "OtherEnv", "DepA_v2", "src", "DepA.jl"), "module DepA\nf() = 42\nend\n")
+    write(joinpath(work, "OtherEnv", "Project.toml"), "[deps]\nDepA = \"$u_dep\"\n[sources]\nDepA = {path = \"DepA_v2\"}\n")
+
+    pkg_dir = joinpath(work, "SoloLoaded")
+    mkpath(joinpath(pkg_dir, "src"))
+    mkpath(joinpath(pkg_dir, "test", "testsetups", "SoloSetup", "src"))
+    write(joinpath(pkg_dir, "Project.toml"), """
+    name = "SoloLoaded"
+    uuid = "$u_pkg"
+    version = "0.1.0"
+
+    [deps]
+    DepA = "$u_dep"
+
+    [sources]
+    DepA = {path = "../DepA_v1"}
+    """)
+    write(joinpath(pkg_dir, "src", "SoloLoaded.jl"), "module SoloLoaded\nusing DepA\ng() = DepA.f() + 1\nend\n")
+    write(joinpath(pkg_dir, "test", "Project.toml"), """
+    [deps]
+    Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+    DepA = "$u_dep"
+    """)
+    write(joinpath(pkg_dir, "test", "testsetups", "SoloSetup", "Project.toml"), """
+    name = "SoloSetup"
+    uuid = "$u_setup"
+    version = "0.1.0"
+
+    [deps]
+    SoloLoaded = "$u_pkg"
+    DepA = "$u_dep"
+    """)
+    write(joinpath(pkg_dir, "test", "testsetups", "SoloSetup", "src", "SoloSetup.jl"),
+          "module SoloSetup\nusing SoloLoaded, DepA\nval() = SoloLoaded.g() * 2\nend\n")
+    write(joinpath(pkg_dir, "test", "a_test.jl"), """
+    @testitem "uses setup" begin
+        using SoloSetup
+        @test SoloSetup.val() == 86
+    end
+    """)
+
+    # First warm caches for v0.1.0 via a worker run (simulating a prior `workers >= 1` run
+    # or `Pkg.precompile`), so disk caches already exist for the mismatched build.
+    (st_w, _, _), _ = capture_run(() -> run_states(pkg_dir; workers = 1, logs = :issues, monitor = false))
+    @test all(==(PASSED), values(st_w))
+
+    # Now start a child process that already has `DepA` v0.2.0 loaded, then run `workers = 0`
+    # twice with `JULIA_DEBUG=loading` to verify:
+    # 1. `precompile_phase` detects the loaded-module mismatch and compiles `SoloLoaded` and
+    #    `SoloSetup` (without trying to recompile already-loaded `DepA`).
+    # 2. Loading `SoloSetup` inside the test item triggers ZERO runtime precompilation.
+    # 3. A second `workers = 0` run in the same process finds every cache fresh (zero COMP lines).
+    script = joinpath(work, "driver.jl")
+    write(script, """
+    push!(LOAD_PATH, $(repr(dirname(@__DIR__))))
+    using Pkg
+    Pkg.activate($(repr(joinpath(work, "OtherEnv"))); io = devnull)
+    Pkg.resolve(; io = devnull)
+    using DepA
+    using Runtests
+    println("=== RUN 1 ===")
+    Runtests.runtests($(repr(pkg_dir)); workers = 0, logs = :eager, monitor = false)
+    println("=== RUN 2 ===")
+    Runtests.runtests($(repr(pkg_dir)); workers = 0, logs = :eager, monitor = false)
+    """)
+    out_file = joinpath(work, "solo.log")
+    ok = open(out_file, "w") do io
+        success(pipeline(ignorestatus(addenv(plain_julia(script),
+                                             "RUNTESTS_RUNSTATE_DIR" => joinpath(work, "runs"),
+                                             "JULIA_DEBUG" => "loading"));
+                         stdout = io, stderr = io))
+    end
+    log = read(out_file, String)
+    ok || @info "solo loaded-module test failed:\n$log"
+    @test ok
+    parts = split(log, "=== RUN 2 ===")
+    @test length(parts) == 2
+    run1, run2 = parts[1], parts[2]
+    # Run 1 precompiled `SoloLoaded` and `SoloSetup` in the precompile phase, skipping loaded `DepA`.
+    comp1 = filter(l -> occursin("· COMP ·", l), split(run1, '\n'))
+    @test any(l -> occursin("\"SoloLoaded\"", l), comp1)
+    @test any(l -> occursin("\"SoloSetup\"", l), comp1)
+    @test !any(l -> occursin("\"DepA\"", l), comp1)
+    # Between RUN and DONE in Run 1, Julia must NOT reject caches or precompile at runtime.
+    run1_lines = split(run1, '\n')
+    r_idx = findfirst(l -> occursin("· RUN ", l), run1_lines)
+    d_idx = findfirst(l -> occursin("· DONE ", l), run1_lines)
+    @test r_idx !== nothing && d_idx !== nothing && r_idx < d_idx
+    during_run1 = join(run1_lines[r_idx:d_idx], '\n')
+    @test !occursin("Precompiling SoloLoaded", during_run1)
+    @test !occursin("Precompiling SoloSetup", during_run1)
+    # Run 2 finds everything fresh (zero COMP lines, zero runtime precompilation).
+    @test !occursin("· COMP ·", run2)
+    @test !occursin("Precompiling SoloSetup", run2)
+    rm(work; force = true, recursive = true)
+end

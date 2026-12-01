@@ -211,8 +211,11 @@ end
 # From 1.14 the source is a `Base.PkgLoadSpec`, the path with the syntax edition that
 # Base gives a package it knows only by the path of its source.
 @static if isdefined(Base, :PkgLoadSpec)
-    # `LATEST_EDITION` from 1.14.0-beta1, `VERSION_EDITION` in the builds before it.
-    const SOURCE_EDITION = isdefined(Base, :LATEST_EDITION) ? Base.LATEST_EDITION : Base.VERSION_EDITION
+    # `OLDEST_EDITION` from 1.14.0-beta2 (what `locate_package_load_spec` and
+    # `stale_cachefile(::String, ...)` default to when no edition is declared),
+    # `LATEST_EDITION` in 1.14.0-beta1, `VERSION_EDITION` in the builds before it.
+    const SOURCE_EDITION = isdefined(Base, :OLDEST_EDITION) ? Base.OLDEST_EDITION :
+                           isdefined(Base, :LATEST_EDITION) ? Base.LATEST_EDITION : Base.VERSION_EDITION
     source_kwarg(path) = (; sourcespec = Base.PkgLoadSpec(path, SOURCE_EDITION))
     package_source_from(path::String) = Base.PkgLoadSpec(path, SOURCE_EDITION)
 else
@@ -232,12 +235,20 @@ end
 # `--compiled-modules=strict` from 1.13: a dependency without a cache is then an error
 # in the compile process, not a compile of its own there, one at a time. From 1.13.2
 # `Base.compilecache` also accepts `preresolved`, handing the compile process the cache
-# file of each dependency so that it loads the files the cache was found fresh against.
+# file of each dependency so that it loads the files the cache was found fresh against:
+# `Pair{Base.PkgId, String}` in 1.13.2–1.14.0-beta1, and `Base.PreresolvedPkg` from
+# 1.14.0-beta2 onward.
 const STRICT = VERSION >= v"1.13.0-"
 const SOURCE_TYPE = isdefined(Base, :PkgLoadSpec) ? Base.PkgLoadSpec : String
 const HAS_PRERESOLVED = hasmethod(Base.compilecache, Tuple{Base.PkgId, SOURCE_TYPE, IO, IO, Bool}, (:preresolved,))
-preresolved(cachepath_cache::Dict{Base.PkgId, Vector{String}}) =
-    Pair{Base.PkgId, String}[k => first(v) for (k, v) in cachepath_cache if !isempty(v)]
+@static if isdefined(Base, :PreresolvedPkg)
+    preresolved(cachepath_cache::Dict{Base.PkgId, Vector{String}}) =
+        Base.PreresolvedPkg[Base.PreresolvedPkg(k, Base.PkgId[], nothing, first(v), UInt128(0), nothing)
+                            for (k, v) in cachepath_cache if !isempty(v)]
+else
+    preresolved(cachepath_cache::Dict{Base.PkgId, Vector{String}}) =
+        Pair{Base.PkgId, String}[k => first(v) for (k, v) in cachepath_cache if !isempty(v)]
+end
 
 # `f()` under the lock that stops two processes from compiling one cache, as Julia's
 # precompiler takes it, or `nothing` once another process that held it is done. Without

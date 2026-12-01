@@ -1142,7 +1142,9 @@ end
 drawing(m::Monitor) = m.tty && !m.stop && !(@atomic m.quiet) && !setup_quiet(m)
 
 function redraw_status(m::Union{Nothing, Monitor})
-    (m === nothing || !drawing(m)) && return nothing
+    if m === nothing || !drawing(m)
+        return nothing
+    end
     @atomic m.shown = true
     # Assembled in the monitor's buffer and written once. Safe to share: every
     # caller holds the printer lock.
@@ -1325,7 +1327,9 @@ function recycle_biggest_worker!(m::Monitor)
     victim, most = nothing, Int64(-1)
     for slot in run.slots
         w = @atomic slot.worker
-        (w === nothing || (@atomic slot.recycle)) && continue
+        if w === nothing || (@atomic slot.recycle)
+            continue
+        end
         rss = process_rss(w.pid)
         rss > most && ((victim, most) = (slot, rss))
     end

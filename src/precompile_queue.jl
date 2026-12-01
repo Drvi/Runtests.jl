@@ -467,7 +467,9 @@ end
 function versions_by_uuid(project_file::AbstractString)
     versions = Dict{Base.UUID, String}()
     manifest = Base.project_file_manifest_path(String(project_file))
-    (manifest === nothing || !isfile(manifest)) && return versions
+    if manifest === nothing || !isfile(manifest)
+        return versions
+    end
     for (_, list) in manifest_entries(TOML.parsefile(manifest))
         list isa AbstractVector || continue
         for e in list
@@ -892,7 +894,9 @@ function build!(h::QueueHelper, q::PrecompileQueue, i::Int, upstream, paths::Vec
                 push!(h.configs, job.config)
             end
             for d in upstream
-                (paths[d] === nothing || (job.config, d) in h.told) && continue
+                if paths[d] === nothing || (job.config, d) in h.told
+                    continue
+                end
                 println(h.process.in, string("fresh\t", job.config, '\t', PrecompileHelper.pkgid_field(q.jobs[d].pkg), '\t', paths[d]))
                 push!(h.told, (job.config, d))
             end
@@ -1110,7 +1114,9 @@ function fresh_paths(q::PrecompileQueue, order::Vector{Int}; solo::Bool = false,
                     for (dep, mod) in Base.loaded_modules
                         (mod === Main || mod === Core || mod === Base || Base.in_sysimage(dep)) && continue
                         origin = get(Base.pkgorigins, dep, nothing)
-                        (origin !== nothing && origin.cachepath !== nothing && isfile(origin.cachepath)) || continue
+                        if origin === nothing || origin.cachepath === nothing || !isfile(origin.cachepath)
+                            continue
+                        end
                         cache[dep] = String[origin.cachepath]
                         push!(out, dep => origin.cachepath)
                     end

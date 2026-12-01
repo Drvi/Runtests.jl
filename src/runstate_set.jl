@@ -104,7 +104,9 @@ function beat_set(files::Vector{Union{Nothing, RunStateFile}}, timer::Timer)
             wait(timer)
             any_open = false
             for rsf in files
-                (rsf !== nothing && isopen(rsf.io)) || continue
+                if rsf === nothing || !isopen(rsf.io)
+                    continue
+                end
                 any_open = true
                 update!(io -> write(io, RS_MAGIC), rsf, 0)
             end
@@ -307,7 +309,9 @@ function exported_siblings(path::AbstractString, names, id::AbstractString)
             endswith(d, RUNDATA_EXT) || continue
             fp = joinpath(d, RUNSTATE_FILE)
             rm = read_run_meta(fp)
-            (rm === nothing || get(rm.meta, "combined_run", "") != id) && continue
+            if rm === nothing || get(rm.meta, "combined_run", "") != id
+                continue
+            end
             proj = get(rm.meta, "project_id", "")
             haskey(found, proj) && continue
             rs = read_run_state(fp)

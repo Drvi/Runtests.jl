@@ -688,7 +688,9 @@ a copy failure is reported without changing the test verdict.
 function export_run!(run::Run)
     dir = get(ENV, "RUNTESTS_ARTIFACT_DIR", "")
     rs = @atomic run.runstate
-    (isempty(dir) || rs === nothing) && return nothing
+    if isempty(dir) || rs === nothing
+        return nothing
+    end
     try
         dir = abspath(dir)
         # A run of several packages: each package's in a directory of its name.
@@ -1510,7 +1512,9 @@ end
 # remains loadable.
 function stacked_load_path(load_path::Vector{String}, test_env::Union{Nothing, String})
     out = copy(load_path)
-    (test_env === nothing || test_env in out || dirname(test_env) in out) && return out
+    if test_env === nothing || test_env in out || dirname(test_env) in out
+        return out
+    end
     at = findfirst(==("@"), out)
     insert!(out, at === nothing ? 1 : at + 1, test_env)
     return out

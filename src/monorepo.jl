@@ -749,7 +749,9 @@ function prepare_mono_impl(paths::Vector{Any}, @nospecialize(packages), @nospeci
     if replayed !== nothing
         for k in 1:n
             rs = replayed.records[k]
-            (rs === nothing || !scanned[k]) && continue
+            if rs === nothing || !scanned[k]
+                continue
+            end
             selection = package_names[k]
             if selection isa AbstractSet
                 missing_names = String[]
@@ -920,7 +922,9 @@ function mono_groups(groups::Vector{Dict{String, TagExpr}}, paths::Vector{String
     n = length(groups)
     none = (Union{Nothing, GroupSelection}[nothing for _ in 1:n], falses(n), ALL_GROUP)
     name, asker = requested_group(requested, selected)
-    (name === nothing || name == ALL_GROUP) && return none
+    if name === nothing || name == ALL_GROUP
+        return none
+    end
     source = string("from ", asker)
     sel = Union{Nothing, GroupSelection}[haskey(g, name) ? GroupSelection(name isa String ? name : String(name)::String, g[name], source, paths[k]) : nothing
                                          for (k, g) in enumerate(groups)]
@@ -1206,7 +1210,9 @@ function workspace_disk_instantiated(root::String)::Bool
         pf = project_file(root)
         pf === nothing && return false
         mf = Base.project_file_manifest_path(pf)
-        (mf === nothing || !isfile(mf)) && return false
+        if mf === nothing || !isfile(mf)
+            return false
+        end
         stamp_file = workspace_disk_stamp_path(root)
         isfile(stamp_file) || return false
         stamp = TOML.parsefile(stamp_file)
@@ -1226,7 +1232,9 @@ function save_workspace_disk_stamp(root::String)
         pf = project_file(root)
         pf === nothing && return nothing
         mf = Base.project_file_manifest_path(pf)
-        (mf === nothing || !isfile(mf)) && return nothing
+        if mf === nothing || !isfile(mf)
+            return nothing
+        end
         mf_s = String(mf)::String
         toml = TOML.parsefile(mf_s)
         stamp_file = workspace_disk_stamp_path(root)

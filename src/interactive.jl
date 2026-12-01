@@ -168,7 +168,9 @@ function run_interactive(ex::Expr, source::LineNumberNode)
     errors = ScanError[]
     item = parse_testitem(ex, path, Int32(source.line), errors, setups, environment)
     # `nothing` comes with the error that says why.
-    (item === nothing || !isempty(errors)) && throw(ScanFailure(errors))
+    if item === nothing || !isempty(errors)
+        throw(ScanFailure(errors))
+    end
     sandboxed = item.exclusive || item.profile !== DEFAULT_PROFILE || !isempty(item.environment)
     warn_ignored(item, sandboxed)
     return exclusively() do
@@ -204,7 +206,9 @@ end
 # otherwise as `interactive_target`.
 function paste_target(path::AbstractString)
     state = ACTIVATION[]
-    (state === nothing || state.participants === nothing) && return interactive_target(path), false
+    if state === nothing || state.participants === nothing
+        return interactive_target(path), false
+    end
     return member_target(state.participants, isfile(path) ? dirname(abspath(path)) : pwd()), true
 end
 
@@ -254,7 +258,9 @@ function with_interactive_env(f, target, prof::Union{Nothing, Profile} = nothing
 end
 
 function in_profile_environment(f, target, prof::Union{Nothing, Profile})
-    (prof === nothing || isempty(prof.environment)) && return f()
+    if prof === nothing || isempty(prof.environment)
+        return f()
+    end
     project = profile_project(prof, Base.active_project(), target.root)
     return in_worker_environment(f, joinpath(project, "Project.toml"),
                                  isolated_load_path(LOAD_PATH, Base.active_project()))

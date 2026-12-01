@@ -464,7 +464,9 @@ on the target's, and `true` means it will happen unless the target ends first.
 """
 function forward_interrupt(e::Exception)
     t = @atomic INTERRUPT_TARGET.task
-    (t === nothing || t === current_task() || istaskdone(t) || !t.sticky) && return false
+    if t === nothing || t === current_task() || istaskdone(t) || !t.sticky
+        return false
+    end
     tid = Threads.threadid(t)
     tid == 0 && return false   # never scheduled, so on no thread yet
     tid == Threads.threadid() && return throw_into(t, e)

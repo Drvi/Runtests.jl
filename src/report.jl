@@ -480,7 +480,9 @@ function shown_names(names::Vector{String}, width::Integer; among::Vector{String
         shown === nothing && return nothing   # a character no regex here can show: the name stays whole
         while k + 1 < length(n)
             longer = regex_prefix(n, k + 1)
-            (longer !== nothing && textwidth(longer) - 1 <= width) || break
+            if longer === nothing || textwidth(longer) - 1 > width
+                break
+            end
             k += 1
             shown = longer
         end
@@ -944,7 +946,9 @@ function parse_record(line::AbstractString)
             word = field == "RUN" ? :run : field == "DONE" ? :done : :other
         else
             v = tryparse(Int64, field)
-            (v === nothing || k == length(n)) && return nothing
+            if v === nothing || k == length(n)
+                return nothing
+            end
             n = Base.setindex(n, v, k + 1)
         end
         k += 1

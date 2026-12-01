@@ -145,7 +145,9 @@ function cpu_time_linux(pid::Integer)
     # After `(comm)`, field 3 is index 1, so fields 14 (utime) and 15 (stime) are 12 and 13.
     utime = tryparse(UInt64, fields[12])
     stime = tryparse(UInt64, fields[13])
-    (utime === nothing || stime === nothing) && return -1.0
+    if utime === nothing || stime === nothing
+        return -1.0
+    end
     return Float64(utime + stime) / CLK_TCK_HZ()
 end
 
@@ -426,7 +428,9 @@ function cgroup_available()
         maxs = strip(read("/sys/fs/cgroup/memory.max", String))
         maxs == "max" && return -1.0
         limit = tryparse(Int64, maxs)
-        (limit === nothing || limit <= 0) && return -1.0
+        if limit === nothing || limit <= 0
+            return -1.0
+        end
         current = tryparse(Int64, strip(read("/sys/fs/cgroup/memory.current", String)))
         current === nothing && return -1.0
         # Page cache inside the cgroup is reclaimable, so it is not "used".

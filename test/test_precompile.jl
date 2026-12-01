@@ -569,7 +569,7 @@ end
             """
         )
         cached(n) = Runtests.Private.PrecompileHelper.has_fresh_cache(Base.PkgId(Base.UUID(uuids[n]), n), flags;
-                                                     sourcepath = joinpath(dir, "deps", n, "src", "$n.jl"))
+                                                     sourcepath = realpath(joinpath(dir, "deps", n, "src", "$n.jl")))
         return dir, kept, left, cached
     end
     # The output with `/` between directories, as Windows writes `test\qa`.

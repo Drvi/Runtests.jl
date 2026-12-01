@@ -72,7 +72,9 @@ function merge_coverage(tracedir::AbstractString, packages::Vector{String}, out:
                 comma2 = findnext(',', line, comma + 1)
                 l = tryparse(Int, SubString(line, 4, comma - 1))
                 n = tryparse(Int64, comma2 === nothing ? SubString(line, comma + 1) : SubString(line, comma + 1, comma2 - 1))
-                (l === nothing || n === nothing) && continue
+                if l === nothing || n === nothing
+                    continue
+                end
                 cur_lines[l] = get(cur_lines, l, Int64(0)) + n
             elseif line == "end_of_record"
                 cur_lines = nothing

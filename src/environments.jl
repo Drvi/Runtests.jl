@@ -202,7 +202,9 @@ function env_input_files(target)
             while true
                 add_project_dir!(dirname(cur))
                 parent = Base.base_project(cur)
-                (parent === nothing || samefile(parent, cur)) && break
+                if parent === nothing || samefile(parent, cur)
+                    break
+                end
                 cur = abspath(parent)
             end
             ws_root = dirname(cur)
@@ -426,7 +428,9 @@ function load_disk_test_env(target)::Union{Nothing, String}
             (isempty(env_proj) || !isfile(env_proj)) && continue
             workspace && !samefile(env_proj, testproj) && continue
             mf = Base.project_file_manifest_path(env_proj)
-            (mf === nothing || !isfile(mf)) && continue
+            if mf === nothing || !isfile(mf)
+                continue
+            end
             if !workspace
                 file_tag(env_proj) == get(stamp, "cached_proj_crc", "") || continue
                 file_tag(mf) == get(stamp, "cached_mf_crc", "") || continue
@@ -451,7 +455,9 @@ function save_disk_test_env(target, env::AbstractString, workspace::Bool)::Strin
     env_s = env isa String ? env : String(env)::String
     try
         mf = Base.project_file_manifest_path(env_s)
-        (mf === nothing || !isfile(mf)) && return env_s
+        if mf === nothing || !isfile(mf)
+            return env_s
+        end
         mf_toml = TOML.parsefile(mf)
         cache_root = test_env_cache_root(target)
         mkpath(cache_root)
@@ -557,7 +563,9 @@ function outermost_workspace(project)
     @static if isdefined(Base, :base_project)
         while true
             parent = Base.base_project(project)
-            (parent === nothing || samefile(parent, project)) && return project
+            if parent === nothing || samefile(parent, project)
+                return project
+            end
             project = parent
         end
     else
@@ -1082,7 +1090,9 @@ end
 # file.
 function profile_project(prof::Profile, env, root = nothing, announce = nothing)
     isempty(prof.environment) || return environment_project(prof, root, announce)
-    (env === nothing || isempty(prof.preferences)) && return nothing
+    if env === nothing || isempty(prof.preferences)
+        return nothing
+    end
     key = crc32c(string(abspath(env), '\0', abspath(prof.preferences)))
     dir = joinpath(tempdir(), "runtests_profiles", string(key; base = 16, pad = 8), String(prof.name))
     mkpath(dir)
@@ -1144,7 +1154,9 @@ function build_runtests_base_env()
     for pf in candidates
         isfile(pf) || continue
         mf = Base.project_file_manifest_path(pf)
-        (mf === nothing || !isfile(mf)) && continue
+        if mf === nothing || !isfile(mf)
+            continue
+        end
         toml = try
             TOML.parsefile(mf)
         catch
@@ -1307,7 +1319,7 @@ function write_environment(dir::AbstractString, prof::Profile, root::AbstractStr
     name, uuid = get(pkg, "name", nothing), get(pkg, "uuid", nothing)
     if name isa String && uuid isa String
         get!(Dict{String, Any}, project, "deps")[name] = uuid
-        get!(Dict{String, Any}, project, "sources")[name] = Dict{String, Any}("path" => abspath(root))
+        get!(Dict{String, Any}, project, "sources")[name] = Dict{String, Any}("path" => ispath(root) ? realpath(root) : abspath(root))
     end
     open(io -> TOML.print(io, project; sorted = true), joinpath(dir, "Project.toml"), "w")
     copy_manifest_file(dir, projfile; remove_if_missing = false)
@@ -1394,7 +1406,10 @@ function absolute_paths!(data::AbstractDict, root::AbstractString)
         if key == "path" && value isa AbstractString
             # A package tracked at the environment's own directory is written `.`,
             # which `abspath` turns into a path with a separator on the end.
+            # Resolve symlinks where the target exists so environments built here agree
+            # with `TestEnv` / `Pkg` (Julia 1.14 rejects caches compiled from a symlink alias).
             p = abspath(root, value)
+            p = ispath(p) ? realpath(p) : p
             data[key] = isdirpath(p) ? dirname(p) : p
         elseif value isa AbstractDict
             absolute_paths!(value, root)

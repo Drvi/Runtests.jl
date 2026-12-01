@@ -910,7 +910,9 @@ written, whose end is not known.
 """
 function idle_worker_seconds(rs::RunStateRecord)
     slots = tryparse(Int, get(rs.meta, "slots", ""))
-    (slots === nothing || !rs.closed || rs.end_unix <= rs.start_unix) && return nothing
+    if slots === nothing || !rs.closed || rs.end_unix <= rs.start_unix
+        return nothing
+    end
     first_t0 = Inf32
     busy = 0.0
     any_attempt = false
@@ -1740,7 +1742,9 @@ function runs_with(root::AbstractString, base::Union{Nothing, RunStateRecord})
     read = RUNS_READ[]
     cached = read !== nothing && read.first == root
     runs = cached ? read.second : project_runs(root)
-    (base === nothing || any(((f, _),) -> samefile(f, base.path), runs)) && return runs
+    if base === nothing || any(((f, _),) -> samefile(f, base.path), runs)
+        return runs
+    end
     out = cached ? copy(runs) : runs
     push!(out, base.path => base)
     return sort_by!(out, ((f, rs),) -> (rs.start_unix, f))
@@ -2236,7 +2240,9 @@ function borrowed_history(root::AbstractString, nruns::Int = HISTORY_RUNS)
         files = runstate_files_in(d)
         isempty(files) && continue
         rm = read_run_meta(last(files))
-        (rm === nothing || get(rm.meta, "project_id", "") != pid) && continue
+        if rm === nothing || get(rm.meta, "project_id", "") != pid
+            continue
+        end
         if rm.start_unix > best_time
             best_time = rm.start_unix
             best_files = files
@@ -2347,7 +2353,9 @@ background while it makes its environments ready.
 """
 function worktree_state(root::AbstractString)
     repo = repository_root(root)
-    (repo === nothing || Sys.which("git") === nothing) && return "unknown"
+    if repo === nothing || Sys.which("git") === nothing
+        return "unknown"
+    end
     try
         # NUL-separated, so a path is as it is, unquoted.
         out = read(pipeline(`git -C $repo status --porcelain -z --untracked-files=all`; stderr = devnull), String)

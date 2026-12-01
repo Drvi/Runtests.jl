@@ -154,7 +154,9 @@ end
 function close_registration!(a::AttemptArtifacts, modsym::Symbol)
     @lock a.lock begin
         a.open = false
-        (a.producers === nothing || isempty(a.producers)) && return false
+        if a.producers === nothing || isempty(a.producers)
+            return false
+        end
         a.modsym = modsym
         return true
     end
@@ -195,8 +197,9 @@ failed, and how long they took. Throws when no producers of that attempt are wai
 """
 function finish_artifacts(index::Integer, attempt::Integer, collect::Bool)
     a = PENDING_ARTIFACTS[]
-    (a === nothing || a.index != index || a.attempt != attempt) &&
+    if a === nothing || a.index != index || a.attempt != attempt
         error("no producers of attempt $(Int(attempt)) at item $(Int(index)) are waiting")
+    end
     PENDING_ARTIFACTS[] = nothing
     try
         return collect ? run_producers(a) : (producers = 0, failed = 0, seconds = 0.0)

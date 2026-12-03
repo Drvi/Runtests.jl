@@ -604,7 +604,7 @@ end
         pid2 = wp2.pid
         t = @async RuntestsWorkers.connect_worker(wp2; redirect_io=IOBuffer())
         yield()
-        schedule(t, InterruptException(); error=true)
+        RuntestsWorkers.schedule_interrupt(t, InterruptException())
         err = try
             w, _ = fetch(t)
             close(w)
@@ -616,6 +616,57 @@ end
         @test Base.process_exited(wp2.proc)
         @test @lock(RuntestsWorkers.LIVE_LOCK, !(wp2.proc in RuntestsWorkers.LIVE_PROCESSES))
         Sys.iswindows() || @test all_gone([pid2])
+    end
+
+    @testset "schedule_interrupt does not collide with libuv Timer close" begin
+        # Regression test: `schedule(t, e; error=true)` mutates `t.queue` without holding
+        # the owning condition's lock, which raced with `_uv_hook_close(::Timer)` on the
+        # libuv thread and threw `schedule: Task not runnable` into an unrelated task
+        # polling libuv (such as `serving` blocked in `eof(input)`).
+        bs = Base.BufferStream()
+        uv_poller = @async try
+            eof(bs)
+            nothing
+        catch e
+            e
+        end
+        driver = Threads.@spawn :default begin
+            multi = Threads.threadid() != 1
+            has_interactive = Threads.nthreads(:interactive) > 0
+            for _ in 1:2000
+                istaskdone(uv_poller) && break
+                tm = Timer(60.0)
+                t = @async try
+                    wait(tm)
+                catch
+                end
+                while !istaskdone(t) && t.queue !== tm.cond.waitq
+                    yield()
+                end
+                closer = if !multi
+                    @async close(tm)
+                elseif has_interactive
+                    Threads.@spawn :interactive close(tm)
+                else
+                    Threads.@spawn close(tm)
+                end
+                if multi
+                    deadline = time() + 1.0
+                    while (@atomic :monotonic tm.handle) != C_NULL && time() < deadline
+                        GC.safepoint()
+                    end
+                end
+                RuntestsWorkers.schedule_interrupt(t, InterruptException())
+                try wait(t) catch end
+                try wait(closer) catch end
+            end
+        end
+        try
+            wait(driver)
+        finally
+            close(bs)
+        end
+        @test fetch(uv_poller) === nothing
     end
 
     @testset "these tests leave no worker running" begin

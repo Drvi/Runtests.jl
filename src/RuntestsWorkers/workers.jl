@@ -481,44 +481,69 @@ function throw_into(t::Task, e::Exception)
     return schedule_interrupt(t, e)
 end
 
-# Throw `e` into a task stuck to the current thread, without colliding with libuv's
-# `uv_writecb_task` / `uv_shutdowncb_task`. Those callbacks hold a raw pointer to a
-# task parked in bare `wait()` (`t.queue === nothing`) and call `schedule(t, status)`
-# without `error=true`, which throws `schedule: Task not runnable` into whichever task
-# is polling libuv if `t` was already queued onto a workqueue before its `finally`
-# cleared `uv_req_data`. When a started task has `t.queue === nothing`, wait on this
-# same thread for the callback to finish and re-enqueue `t` before throwing `e`.
+# Throw `e` into a task stuck to the current thread, without colliding with libuv.
+# Two collisions happen if `schedule(t, e; error=true)` runs unguarded:
+#   1. `uv_writecb_task` / `uv_shutdowncb_task` hold a raw pointer to a task parked in
+#      bare `wait()` (`t.queue === nothing`) and call `schedule(t, status)` without
+#      `error=true`, which throws `schedule: Task not runnable` into whichever task is
+#      polling libuv if `t` was already queued onto a workqueue before its `finally`
+#      cleared `uv_req_data`. When a started task has `t.queue === nothing`, wait on
+#      this same thread for the callback to finish and re-enqueue `t` before throwing `e`.
+#   2. `schedule(t, e; error=true)` removes `t` from `t.queue` (`list_deletefirst!`)
+#      without holding the owning condition's lock. When `t` is waiting on a libuv
+#      handle (`Timer`, `AsyncCondition`, `Process`, `TCPSocket`), libuv callbacks such
+#      as `_uv_hook_close(::Timer)` run `notify(cond, ...)` on another thread under
+#      `Base.iolock_begin()` / `Base.iolock_end()`. Taking `iolock` around the `t.queue`
+#      check and `schedule(t, e; error=true)` serializes both against libuv (same lock
+#      order `iolock -> runq` as libuv callbacks, and `schedule` never yields).
 function _deferred_interrupt(t::Task, e::Exception)
     deadline = time() + 30.0
     step = 0
-    while !istaskdone(t) && t.queue === nothing && time() < deadline
+    while time() < deadline
+        done = false
+        Base.iolock_begin()
+        try
+            if istaskdone(t)
+                done = true
+            elseif t.queue !== nothing
+                schedule(t, e; error=true)
+                done = true
+            end
+        catch
+            done = true
+        finally
+            Base.iolock_end()
+        end
+        done && return nothing
         try
             sleep(step < 250 ? 0.002 : 0.02)
         catch
         end
         step += 1
     end
-    (istaskdone(t) || t.queue === nothing) && return nothing
-    try
-        schedule(t, e; error=true)
-    catch
-    end
     return nothing
 end
 
 function schedule_interrupt(t::Task, e::Exception)::Bool
     (t === current_task() || istaskdone(t)) && return false
-    if t.queue === nothing
-        istaskstarted(t) || return false
-        @async _deferred_interrupt(t, e)
-        return true
-    end
+    defer = false
+    Base.iolock_begin()
     try
-        schedule(t, e; error=true)
-        return true
+        istaskdone(t) && return false
+        if t.queue === nothing
+            istaskstarted(t) || return false
+            defer = true
+        else
+            schedule(t, e; error=true)
+            return true
+        end
     catch
         return false
+    finally
+        Base.iolock_end()
     end
+    defer && @async _deferred_interrupt(t, e)
+    return defer
 end
 
 # `f` in a task stuck to thread `tid`, as `@async` sticks a task to the thread that

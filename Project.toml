@@ -1,6 +1,6 @@
 name = "Runtests"
 uuid = "632efd68-cd41-4e05-bd25-b86dc2150078"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Drvi <tomas.drvostep@gmail.com>"]
 
 [deps]

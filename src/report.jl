@@ -1394,7 +1394,8 @@ end
 @static if isdefined(Test, :format_duration)
     function test_totals(ts::Test.DefaultTestSet)
         tc = Test.get_test_counts(ts)
-        dur = ts.time_end > 0 ? Test.format_duration(ts) : ""
+        te = ts.time_end
+        dur = (te !== nothing && te > 0) ? Test.format_duration(ts) : ""
         return (passes = tc.passes + tc.cumulative_passes,
                 fails = tc.fails + tc.cumulative_fails,
                 errors = tc.errors + tc.cumulative_errors,

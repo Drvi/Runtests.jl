@@ -4,7 +4,7 @@ using Runtests.Private: prepare, execute, report, Monitor, MemStats, start_monit
             status_line, print_status_line,
             status_update!, print_memory_summary, fmt_bytes, print_bytes, print_1dp,
             print_int, nitems
-using Base.ScopedValues: with
+using Runtests.Private: with
 using Runtests.Private: printline, with_status_line_off
 using Runtests.Private.Platform: process_rss, child_pids, process_tree, machine_memory,
                      platform_selfcheck!, ensure_checked!, PER_PROCESS_OK, cpu_ticks, process_cpu_seconds

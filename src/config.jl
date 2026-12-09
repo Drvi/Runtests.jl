@@ -1189,7 +1189,7 @@ function parse_code_file(path::AbstractString)
     end
     # A file of comments and blank lines is no code: a profile without code shares
     # workers more widely, and a default without code gives way to a shared one.
-    all(a -> a isa LineNumberNode, ex.args) && return Expr(:block)
+    all(a -> a isa LineNumberNode, (ex::Expr).args)::Bool && return Expr(:block)
     return Expr(:block, ex.args...)
 end
 
@@ -1219,7 +1219,7 @@ function parse_profile(path, tbl::AbstractDict, name::AbstractString; testdir::A
     p = given
     args = string_list(path, p, "julia_args", label)
     vars = get(Dict{String, Any}, p, "env")
-    (vars isa AbstractDict && all(v -> v isa Union{AbstractString, Real}, values(vars))) || throw(ConfigError(
+    (vars isa AbstractDict && all(v -> v isa Union{AbstractString, Real}, values(vars))::Bool) || throw(ConfigError(
         "`env` of [$label] in $(relpath_or_path(path)) must be a table of variables, as in " *
             "`env = { NAME = \"value\" }`, got $(repr(vars))"
     ))

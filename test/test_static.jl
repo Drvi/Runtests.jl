@@ -19,8 +19,9 @@ const OURS = (P, W, P.Platform, P.PrecompileHelper, P.Expander)
 @testset "static checks" begin
     @testset "Aqua: packaging" begin
         # Pkg and TestEnv are loaded when an environment is built, not with the package
-        # (see `with_pkg`), which Aqua would otherwise call stale.
-        Aqua.test_all(Runtests; stale_deps = (ignore = [:Pkg, :TestEnv],))
+        # (see `with_pkg`); ScopedValues is only loaded on Julia 1.10 (1.11+ uses Base).
+        stale_ignore = VERSION >= v"1.11" ? [:Pkg, :TestEnv, :ScopedValues] : [:Pkg, :TestEnv]
+        Aqua.test_all(Runtests; stale_deps = (ignore = stale_ignore,))
     end
 
     # From each public entry point, subprocess entry point, exit hook, and spawned task

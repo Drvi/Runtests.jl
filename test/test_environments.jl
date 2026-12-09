@@ -33,6 +33,7 @@ function env_pkg(name::AbstractString, files::Pair{<:AbstractString, <:AbstractS
     open(joinpath(dir, "Project.toml"), "a") do io
         print(io, "\n[deps]\n$core = \"$ucore\"\n\n[sources]\n$core = {path = \"lib/$core\"}\n")
     end
+    develop_local_paths!(dir, [joinpath(dir, "lib", core)])
     return dir
 end
 
@@ -519,6 +520,7 @@ end
             "test/qa_prefs.toml" => "[EnvRun]\nlevel = 3\n",
             "test/TestItems.toml" => "[profiles.tuned]\npreferences = \"qa_prefs.toml\"\n",
         )
+        develop_local_paths!(joinpath(dir, "test"), [joinpath(dir, "lib", "OnlyInTestEnv")])
         pkg_uuid, tools_uuid = uuid_of(dir), uuid_of(joinpath(dir, "deps", "EnvRunTools"))
         write(joinpath(dir, "test", "qa", "prefs_tests.jl"), """
         @testitem "qa sees both preferences" profile=:tuned begin

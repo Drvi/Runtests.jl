@@ -770,9 +770,11 @@ using Runtests: RuntestsWorkers
         @test isempty(bad2)
         isempty(bad2) || @info "unparsed lines in solo log" bad2
         comp_ev2 = filter(e -> e.kind === :precompile_event && e.verb == "COMP", ev2)
-        @test length(comp_ev2) >= 2
-        @test all(e -> e.worker == 0, filter(e -> e.kind === :precompile_event, ev2))
-        @test any(e -> occursin("testsetup", e.rest) && occursin(" · -", e.rest), comp_ev2)
+        if VERSION >= v"1.11"
+            @test length(comp_ev2) >= 2
+            @test all(e -> e.worker == 0, filter(e -> e.kind === :precompile_event, ev2))
+            @test any(e -> occursin("testsetup", e.rest) && occursin(" · -", e.rest), comp_ev2)
+        end
         @test count(e -> e.kind === :test_event && e.verb == "RUN", ev2) == 2
         @test count(e -> e.kind === :test_event && e.verb == "DONE", ev2) == 2
         @test all(e -> e.worker === nothing, filter(e -> e.kind === :test_event, ev2))

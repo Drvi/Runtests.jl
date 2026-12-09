@@ -26,7 +26,7 @@ jobs:
         # prerelease tags) and backports between betas/RCs; `pre` tracks the
         # latest tagged prerelease automatically when a new minor opens.
         # Master (`nightly`) is omitted as too volatile for day-to-day tracking.
-        version: ['1.13-nightly', '1.14-nightly', 'pre']
+        version: ['1.10-nightly', '1.13-nightly', '1.14-nightly', 'pre']
         os: [ubuntu-latest, windows-latest, macos-latest]
         include:
           - os: ubuntu-latest

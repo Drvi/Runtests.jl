@@ -141,8 +141,12 @@ end
             @test filter(startswith("SF:"), readlines(joinpath(dir, "lcov.info"))) ==
                 ["SF:lib/CovSub/src/CovSub.jl", "SF:lib/CovSub/src/more.jl"]
             # Written where a package's report always is, at its own root.
+            # Julia 1.10 counts the `module ...` line (line 1) as executable; 1.11+ does not.
             @test !isfile(joinpath(repo, "lcov.info"))
-            @test closing(run, p) == "coverage: 33.3% of 6 lines in 2 files · lcov.info\n"
+            expected_closing = VERSION < v"1.11" ?
+                "coverage: 42.9% of 7 lines in 2 files · lcov.info\n" :
+                "coverage: 33.3% of 6 lines in 2 files · lcov.info\n"
+            @test closing(run, p) == expected_closing
         end
     end
 
@@ -160,7 +164,23 @@ end
         (states, run, p), out = capture_run(() -> run_states(dir; workers=2, logs=:issues, monitor=false, coverage=true))
         @test all(==(PASSED), values(states))
         @test length(unique(run.statuses.pid)) == 2                 # the two items, on two workers
-        @test read(joinpath(dir, "lcov.info"), String) == """
+        expected_lcov = VERSION < v"1.11" ? """
+        SF:src/CovRun.jl
+        DA:1,1
+        DA:2,1
+        DA:3,1
+        DA:4,0
+        DA:5,0
+        DA:6,0
+        LH:3
+        LF:6
+        end_of_record
+        SF:src/more.jl
+        DA:1,0
+        LH:0
+        LF:1
+        end_of_record
+        """ : """
         SF:src/CovRun.jl
         DA:2,1
         DA:3,1
@@ -176,8 +196,12 @@ end
         LF:1
         end_of_record
         """
+        @test read(joinpath(dir, "lcov.info"), String) == expected_lcov
         @test occursin("coverage: src/ and ext/, merged into lcov.info · set by the `coverage` keyword", out)
-        @test closing(run, p) == "coverage: 33.3% of 6 lines in 2 files · lcov.info\n"
+        expected_closing = VERSION < v"1.11" ?
+            "coverage: 42.9% of 7 lines in 2 files · lcov.info\n" :
+            "coverage: 33.3% of 6 lines in 2 files · lcov.info\n"
+        @test closing(run, p) == expected_closing
         @test !any(endswith(".cov"), readdir(joinpath(dir, "src")))  # nothing beside the source
     end
 

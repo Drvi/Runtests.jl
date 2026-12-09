@@ -11,8 +11,13 @@ Test code reaches this package through Runtests: `Runtests.current_testitem()`,
 """
 module RuntestsWorkers
 
-using Base.ScopedValues: ScopedValue, with
-using Logging: Logging, ConsoleLogger, with_logger
+@static if isdefined(Base, :ScopedValues)
+    using Base.ScopedValues: ScopedValue, with
+    using Logging: Logging, ConsoleLogger, with_logger
+else
+    using ScopedValues: ScopedValue, with, with_logger
+    using Logging: Logging, ConsoleLogger
+end
 using Random: Random
 using Serialization
 using Sockets

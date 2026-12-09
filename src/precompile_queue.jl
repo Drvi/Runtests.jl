@@ -21,7 +21,11 @@ function precompile_phase(run::Run, p::Plan)
     # Each set of julia arguments is asked of a process of its own, so once.
     asked = Dict{Vector{String}, Union{Nothing, Base.CacheFlags}}()
     flags_of(prof) = (args = worker_julia_args(run, prof); get!(() -> profile_flags(prof, args), asked, args))
-    precompile_queued(run, p, flags_of)
+    @static if VERSION >= v"1.11"
+        precompile_queued(run, p, flags_of)
+    else
+        precompile_legacy(run, p, flags_of)
+    end
     return nothing
 end
 
@@ -401,66 +405,71 @@ The graph that Julia's precompiler builds for the project, by the same rules:
 `build_dep_graph` from 1.14.
 """
 function env_graph(project_file::AbstractString)
-    env = Base.Precompilation.ExplicitEnv(String(project_file))
-    reachable = Set{Base.UUID}()
-    foreach(u -> reach!(reachable, env.deps, u), values(env.project_deps))
-    id(u) = Base.PkgId(u, env.names[u])
-    deps = Dict{Base.PkgId, Vector{Base.PkgId}}()
-    parent = Dict{Base.PkgId, Base.PkgId}()
-    triggers = Dict{Base.PkgId, Vector{Base.PkgId}}()
-    for u in reachable
-        haskey(env.deps, u) || continue
-        pkg = id(u)
-        Base.in_sysimage(pkg) && continue
-        deps[pkg] = filter!(!Base.in_sysimage, Base.PkgId[id(d) for d in env.deps[u]])
-        for (name, trigger_uuids) in get(Dict{String, Vector{Base.UUID}}, env.extensions, u)
-            ext = Base.PkgId(Base.uuid5(u, name), name)
-            loaded_by = Base.PkgId[pkg]
-            present = true
-            for t in trigger_uuids
-                trigger = id(t)
-                (t in reachable || Base.in_sysimage(trigger)) || (present = false; break)
-                push!(loaded_by, trigger)
-            end
-            present || continue
-            triggers[ext] = loaded_by
-            parent[ext] = pkg
-            deps[ext] = filter(!Base.in_sysimage, loaded_by)
-        end
-    end
-    # An extension whose triggers hold all of another's loads that one too. Compared as
-    # sets, kept beside the lists, which every pair of extensions would build again.
-    sets = Dict(e => Set(t) for (e, t) in triggers)
-    for a in keys(parent), b in keys(parent)
-        if sets[a] ⊋ sets[b]
-            push!(triggers[a], b)
-            push!(sets[a], b)
-            push!(deps[a], b)
-        end
-    end
-    # A package that loads every trigger of an extension, and is not one of them, loads
-    # the extension while it compiles, so it waits for it, unless a package it waits
-    # for already does.
-    changed = true
-    while changed
-        changed = false
-        indirect = Dict(p => all_deps!(Set{Base.PkgId}(), deps, p) for p in keys(deps))
-        for ext in keys(parent)
-            loaders = Set{Base.PkgId}(p for p in keys(deps)
-                                      if !haskey(parent, p) && !(p in deps[ext]) && issubset(deps[ext], indirect[p]))
-            for p in loaders
-                (!any(in(loaders), deps[p]) && !(ext in deps[p])) || continue
-                push!(deps[p], ext)
-                changed = true
+    @static if VERSION < v"1.11"
+        return EnvGraph(Dict{Base.PkgId, Vector{Base.PkgId}}(), Dict{Base.PkgId, Base.PkgId}(),
+                        Dict{Base.PkgId, Vector{Base.PkgId}}(), Set{Base.PkgId}(), Set{Base.PkgId}())
+    else
+        env = Base.Precompilation.ExplicitEnv(String(project_file))
+        reachable = Set{Base.UUID}()
+        foreach(u -> reach!(reachable, env.deps, u), values(env.project_deps))
+        id(u) = Base.PkgId(u, env.names[u])
+        deps = Dict{Base.PkgId, Vector{Base.PkgId}}()
+        parent = Dict{Base.PkgId, Base.PkgId}()
+        triggers = Dict{Base.PkgId, Vector{Base.PkgId}}()
+        for u in reachable
+            haskey(env.deps, u) || continue
+            pkg = id(u)
+            Base.in_sysimage(pkg) && continue
+            deps[pkg] = filter!(!Base.in_sysimage, Base.PkgId[id(d) for d in env.deps[u]])
+            for (name, trigger_uuids) in get(Dict{String, Vector{Base.UUID}}, env.extensions, u)
+                ext = Base.PkgId(Base.uuid5(u, name), name)
+                loaded_by = Base.PkgId[pkg]
+                present = true
+                for t in trigger_uuids
+                    trigger = id(t)
+                    (t in reachable || Base.in_sysimage(trigger)) || (present = false; break)
+                    push!(loaded_by, trigger)
+                end
+                present || continue
+                triggers[ext] = loaded_by
+                parent[ext] = pkg
+                deps[ext] = filter(!Base.in_sysimage, loaded_by)
             end
         end
+        # An extension whose triggers hold all of another's loads that one too. Compared as
+        # sets, kept beside the lists, which every pair of extensions would build again.
+        sets = Dict(e => Set(t) for (e, t) in triggers)
+        for a in keys(parent), b in keys(parent)
+            if sets[a] ⊋ sets[b]
+                push!(triggers[a], b)
+                push!(sets[a], b)
+                push!(deps[a], b)
+            end
+        end
+        # A package that loads every trigger of an extension, and is not one of them, loads
+        # the extension while it compiles, so it waits for it, unless a package it waits
+        # for already does.
+        changed = true
+        while changed
+            changed = false
+            indirect = Dict(p => all_deps!(Set{Base.PkgId}(), deps, p) for p in keys(deps))
+            for ext in keys(parent)
+                loaders = Set{Base.PkgId}(p for p in keys(deps)
+                                          if !haskey(parent, p) && !(p in deps[ext]) && issubset(deps[ext], indirect[p]))
+                for p in loaders
+                    (!any(in(loaders), deps[p]) && !(ext in deps[p])) || continue
+                    push!(deps[p], ext)
+                    changed = true
+                end
+            end
+        end
+        # The project's own package is among `project_deps`.
+        direct = Set{Base.PkgId}(Base.PkgId(u, name) for (name, u) in env.project_deps)
+        for (ext, p) in parent
+            p in direct && push!(direct, ext)
+        end
+        return EnvGraph(deps, parent, triggers, circular_packages(deps), direct)
     end
-    # The project's own package is among `project_deps`.
-    direct = Set{Base.PkgId}(Base.PkgId(u, name) for (name, u) in env.project_deps)
-    for (ext, p) in parent
-        p in direct && push!(direct, ext)
-    end
-    return EnvGraph(deps, parent, triggers, circular_packages(deps), direct)
 end
 
 # The version of each package that the manifest of `project_file` records, by UUID.
@@ -1755,21 +1764,274 @@ none of those loads is said, with its output, and the run goes on. The run warns
 each setup that is not a package, whose cache each environment and set of flags writes
 over.
 """
+function warn_unmanaged_setups(once::Dict{Symbol, String}, root::AbstractString)
+    isempty(once) && return nothing
+    files = sort!([relpath_or_path(file, root) for file in values(once)])
+    one = length(files) == 1
+    @warn string(
+        "Runtests: the test setup", one ? " " : "s ", join(("`$f`" for f in files), ", "),
+        one ? " is not a package. It shares" : " are not packages. Each one shares",
+        " one precompile cache with every setup of its name in the depot. Each checkout, environment and set ",
+        "of Julia flags writes over that cache. Run `Runtests.setups_to_packages()` in ",
+        one ? "its package to give it" : "the package that holds each one to give it", " a cache of its own."
+    )
+    return nothing
+end
+
 function precompile_queued(run::Run, p::Plan, flags_of)
     q, once = precompile_queue(run, p, flags_of)
     status, texts = run_queue(run, q)
     failure = queue_failure(q, status, texts)
     failure === nothing || throw(ConfigError(failure))
-    if !isempty(once)
-        files = sort!([relpath_or_path(file, p.root) for file in values(once)])
-        one = length(files) == 1
-        @warn string(
-            "Runtests: the test setup", one ? " " : "s ", join(("`$f`" for f in files), ", "),
-            one ? " is not a package. It shares" : " are not packages. Each one shares",
-            " one precompile cache with every setup of its name in the depot. Each checkout, environment and set ",
-            "of Julia flags writes over that cache. Run `Runtests.setups_to_packages()` in ",
-            one ? "its package to give it" : "the package that holds each one to give it", " a cache of its own."
-        )
+    warn_unmanaged_setups(once, p.root)
+    return nothing
+end
+
+# Julia 1.10 fallback: Julia 1.10 lacks `Base.Precompilation` and the `flags`/`cacheflags`
+# keywords on `Base.compilecache`/`Base.isprecompiled`, so each `(project, args)` is
+# precompiled in a subprocess started with those arguments using `Pkg.precompile` and
+# `Base.compilecache`. Independent `(project, args)` jobs run concurrently to overlap
+# precompilation tails; setups within one `(project, args)` compile concurrently via
+# `asyncmap`.
+function run_legacy_precompile(args::Cmd, project::String, load_path::Vector{String}, code::String,
+                               procs_lock::ReentrantLock, procs::Vector{Base.Process})
+    vars = Dict{String, String}(ENV)
+    vars["JULIA_LOAD_PATH"] = join(load_path, PATHSEP)
+    vars["JULIA_DEPOT_PATH"] = join(DEPOT_PATH, PATHSEP)
+    vars["JULIA_PKG_PRECOMPILE_AUTO"] = "0"
+    isempty(project) ? delete!(vars, "JULIA_PROJECT") : (vars["JULIA_PROJECT"] = project)
+    cmd = setenv(`$(Base.julia_cmd()) $args --startup-file=no --history-file=no -e $code`, vars)
+    out = IOBuffer()
+    proc = run(pipeline(ignorestatus(cmd); stdout = out, stderr = out); wait = false)
+    @lock procs_lock push!(procs, proc)
+    try
+        wait(proc)
+    finally
+        @lock procs_lock filter!(!=(proc), procs)
     end
+    return success(proc), String(strip(String(take!(out))))
+end
+
+function kill_legacy_procs!(procs_lock::ReentrantLock, procs::Vector{Base.Process})
+    live = @lock procs_lock copy(procs)
+    for proc in live
+        try
+            process_running(proc) && kill(proc)
+        catch
+        end
+    end
+    return nothing
+end
+
+function run_legacy_jobs(jobs::Vector{Function}, max_concurrent::Int,
+                         procs_lock::ReentrantLock, procs::Vector{Base.Process})
+    isempty(jobs) && return nothing
+    if length(jobs) == 1
+        jobs[1]()
+        return nothing
+    end
+    sem = Base.Semaphore(max(1, min(length(jobs), max_concurrent)))
+    err_lock = ReentrantLock()
+    first_err = Ref{Any}(nothing)
+    failed = Threads.Atomic{Bool}(false)
+    tasks = Vector{Task}(undef, length(jobs))
+    for i in eachindex(jobs)
+        job = jobs[i]
+        tasks[i] = Threads.@spawn begin
+            Base.acquire(sem)
+            try
+                failed[] && return nothing
+                job()
+            catch e
+                should_kill = @lock err_lock begin
+                    if first_err[] === nothing || (is_interrupt(e) && !is_interrupt(first_err[]))
+                        first_err[] = e
+                    end
+                    !failed[]
+                end
+                failed[] = true
+                should_kill && kill_legacy_procs!(procs_lock, procs)
+            finally
+                Base.release(sem)
+            end
+            return nothing
+        end
+    end
+    try
+        for t in tasks
+            wait(t)
+        end
+    catch
+        failed[] = true
+        kill_legacy_procs!(procs_lock, procs)
+        for t in tasks
+            try
+                wait(t)
+            catch
+            end
+        end
+        rethrow()
+    end
+    err = first_err[]
+    err === nothing || throw(err)
+    return nothing
+end
+
+function precompile_legacy(run::Run, p::Plan, flags_of)
+    needs, others = precompile_needs(run, p, flags_of)
+    single = single_process(p)
+    here_proj = something(Base.active_project(), "")
+    here_load_path = copy(LOAD_PATH)
+    procs_lock = ReentrantLock()
+    procs = Base.Process[]
+
+    stage1 = Function[]
+    for n in needs
+        (n.whole || !isempty(n.names)) || continue
+        args = first(n.config)
+        pkgs = n.whole ? nothing : sort!(collect(n.names))
+        project = n.project
+        load_path = copy(n.load_path)
+        label = n.label
+        if single && isempty(args) && project == here_proj
+            push!(stage1, function ()
+                try
+                    with_pkg_isolated(string("precompilation failed in ", label, ": ")) do Pkg, _
+                        io = IOBuffer()
+                        if pkgs === nothing
+                            Pkg.precompile(; strict = true, warn_loaded = false, already_instantiated = true, io)
+                        else
+                            Pkg.precompile(pkgs; strict = true, warn_loaded = false, already_instantiated = true, io)
+                        end
+                    end
+                catch e
+                    is_interrupt(e) && rethrow()
+                    throw(ConfigError(string("precompilation failed in ", label, ":\n", sprint(showerror, e))))
+                end
+            end)
+        else
+            pkg_expr = pkgs === nothing ? "" : repr(pkgs)
+            code = "push!(LOAD_PATH, \"@stdlib\"); import Pkg; pop!(LOAD_PATH); " *
+                   "Pkg.precompile($pkg_expr; strict = true, warn_loaded = false, already_instantiated = true, io = stderr)"
+            push!(stage1, function ()
+                ok, text = run_legacy_precompile(args, project, load_path, code, procs_lock, procs)
+                ok || throw(ConfigError(string("precompilation failed in ", label,
+                                               isempty(text) ? "" : string(":\n", text))))
+            end)
+        end
+    end
+    rt_pkg = RuntestsWorkers.PKGID
+    for (args, _) in others
+        code = "pkg = Base.PkgId(Base.UUID($(repr(string(rt_pkg.uuid)))), $(repr(rt_pkg.name))); " *
+               "src = Base.locate_package(pkg); " *
+               "src === nothing && error(\"Runtests not found\"); " *
+               "Base.isprecompiled(pkg; ignore_loaded = true) || Base.compilecache(pkg, src, stderr, stderr, false)"
+        push!(stage1, function ()
+            ok, text = run_legacy_precompile(args, here_proj, here_load_path, code, procs_lock, procs)
+            ok || throw(ConfigError(string("failed to precompile Runtests under `", join(args.exec, " "), "`",
+                                           isempty(text) ? "" : string(":\n", text))))
+        end)
+    end
+    run_legacy_jobs(stage1, min(precompile_tasks(), 4), procs_lock, procs)
+
+    once = Dict{Symbol, String}()
+    stage2 = Function[]
+    inproc_setups = Tuple{String, Vector{String}, Vector{Tuple{Symbol, Base.PkgId, String}}}[]
+    ntasks = precompile_tasks()
+    for sn in setup_needs(run, p, flags_of)
+        project, load_path, s_needs = sn.project, copy(sn.load_path), sn.needs
+        by_args = Dict{Vector{String}, Vector{Tuple{Symbol, Base.PkgId, String}}}()
+        order = Vector{String}[]
+        in_worker_environment(project, load_path) do
+            for (; name, args, dir) in s_needs
+                pkg = Base.identify_package(String(name))
+                pkg === nothing && throw(ConfigError("test setup module `$name` is not loadable from $dir"))
+                src = Base.locate_package(pkg)
+                src === nothing && throw(ConfigError("test setup module `$name` is not loadable from $dir"))
+                if pkg.uuid === nothing
+                    haskey(once, name) && continue
+                    once[name] = src
+                end
+                key = copy(args.exec)
+                list = get!(by_args, key) do
+                    push!(order, key)
+                    Tuple{Symbol, Base.PkgId, String}[]
+                end
+                any(x -> x[2] == pkg, list) || push!(list, (name, pkg, src))
+            end
+        end
+        for key in order
+            args = Cmd(key)
+            all_list = by_args[key]
+            to_compile = if isempty(key)
+                stale = Tuple{Symbol, Base.PkgId, String}[]
+                in_worker_environment(project, load_path) do
+                    for item in all_list
+                        Base.isprecompiled(item[2]; ignore_loaded = !single) || push!(stale, item)
+                    end
+                end
+                stale
+            else
+                all_list
+            end
+            isempty(to_compile) && continue
+            if single && isempty(key) && project == here_proj
+                push!(inproc_setups, (project, load_path, to_compile))
+            else
+                specs = [(string(name), pkg.uuid === nothing ? "" : string(pkg.uuid), pkg.name, src)
+                         for (name, pkg, src) in to_compile]
+                sub_tasks = max(1, min(length(specs), ntasks))
+                code = """
+                asyncmap($(repr(specs)); ntasks = $sub_tasks) do (name, u, pname, src)
+                    pkg = Base.PkgId(isempty(u) ? nothing : Base.UUID(u), pname)
+                    Base.isprecompiled(pkg; ignore_loaded = true) && return nothing
+                    println(stdout, string("__RUNTESTS_PRECOMPILED__:", name))
+                    Base.compilecache(pkg, src, stderr, stderr, false)
+                    return nothing
+                end
+                """
+                push!(stage2, function ()
+                    ok, text = run_legacy_precompile(args, project, load_path, code, procs_lock, procs)
+                    compiled = String[]
+                    err_lines = String[]
+                    for line in split(text, '\n')
+                        if startswith(line, "__RUNTESTS_PRECOMPILED__:")
+                            push!(compiled, line[(ncodeunits("__RUNTESTS_PRECOMPILED__:") + 1):end])
+                        elseif !isempty(line)
+                            push!(err_lines, line)
+                        end
+                    end
+                    for name in compiled
+                        say(run, "precompiling ", name)
+                    end
+                    if !ok
+                        detail = join(err_lines, '\n')
+                        throw(ConfigError(string("test setup failed to precompile",
+                                                 isempty(detail) ? "" : string(":\n", detail))))
+                    end
+                end)
+            end
+        end
+    end
+    for (project, load_path, to_compile) in inproc_setups
+        push!(stage2, function ()
+            in_worker_environment(project, load_path) do
+                asyncmap(to_compile; ntasks = max(1, min(length(to_compile), ntasks))) do (name, pkg, src)
+                    say(run, "precompiling ", name)
+                    out = IOBuffer()
+                    try
+                        Base.compilecache(pkg, src, out, out, true)
+                    catch e
+                        is_interrupt(e) && rethrow()
+                        detail = strip(String(take!(out)))
+                        throw(ConfigError(string("test setup module `", name, "` failed to precompile:\n",
+                                                 sprint(showerror, e), isempty(detail) ? "" : string("\n", detail))))
+                    end
+                end
+            end
+        end)
+    end
+    run_legacy_jobs(stage2, ntasks, procs_lock, procs)
+    warn_unmanaged_setups(once, p.root)
     return nothing
 end

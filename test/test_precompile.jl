@@ -126,7 +126,7 @@ end
     end
 end
 
-@testset "a setup compiles in the form of `compilecache` that this Julia takes" begin
+VERSION >= v"1.11" && @testset "a setup compiles in the form of `compilecache` that this Julia takes" begin
     # From 1.14 the positional form takes a `Base.PkgLoadSpec` where it took the path
     # of the source, and a call with the path is a `MethodError`, which a run reports
     # as a setup that failed to precompile. A depot of its own, so that the setup has
@@ -168,7 +168,7 @@ end
         @test !hasfield(Base.CacheFlags, :coverage_path) || flags.coverage_path == root
     end
 
-    @testset "only profiles that change the cache flags are precompiled" begin
+    VERSION >= v"1.11" && @testset "only profiles that change the cache flags are precompiled" begin
         # `bounds` changes code generation; `quiet` does not, so its workers can
         # use what this process already compiled and asking for it again would be
         # a whole environment's worth of work for no cache entry.
@@ -248,7 +248,7 @@ end
         @test !occursin("precompiling the env test", out)
     end
 
-    @testset "a run whose test environment is ready leaves the depot's manifest usage log alone" begin
+    VERSION >= v"1.11" && @testset "a run whose test environment is ready leaves the depot's manifest usage log alone" begin
         # Every `Pkg` context rewrites the whole log and records its environment in
         # it: a run that made one would add its temporary test environment each
         # time, and pay for rewriting a log that only grows.
@@ -273,7 +273,7 @@ end
     end
 end
 
-@testset "the queue's graph is the one Julia's precompiler builds" begin
+VERSION >= v"1.11" && @testset "the queue's graph is the one Julia's precompiler builds" begin
     # Read from the manifest alone, so the packages need no source.
     dir = mktempdir()
     u = Dict(n => next_uuid() for n in ("A", "B", "C", "D", "E", "F", "H"))
@@ -304,7 +304,7 @@ end
     @test Runtests.Private.compile_set(g, Set(["A", "B", "H"])) == Set([id("A"), id("B"), id("H"), ext, wider])
 end
 
-@testset "one queue compiles every environment and the setups" begin
+VERSION >= v"1.11" && @testset "one queue compiles every environment and the setups" begin
     # Packages whose compile takes a while and records when it ran, as the top level of a
     # module runs while it compiles: the time in a file `<name>.start`, and one `<name>.end`.
     # A file each, as two processes that append to one file can mix their lines.
@@ -495,9 +495,10 @@ end
         "test/Project.toml" => "[deps]\n$name = \"$u\"\n\n[sources]\n$name = {path = \"../deps/$name\"}\n",
         "test/TestItems.toml" => "[profiles.one]\nenv = { $var = \"one\" }\n\n[profiles.two]\nenv = { $var = \"two\" }\n",
         "test/t_test.jl" => items)
+    develop_local_paths!(joinpath(dir, "test"), [joinpath(dir, "deps", name)])
     (states, _, _), out = with_runstate_dir(_ -> capture_run(() -> run_states(dir; workers = 2, logs = :issues, monitor = false)))
     @test states == Dict("one" => PASSED, "two" => PASSED)
-    @test occursin(Regex("COMP · [^\\n]*\"$name\""), out)
+    VERSION >= v"1.11" && @test occursin(Regex("COMP · [^\\n]*\"$name\""), out)
 end
 
 @testset "a coverage run precompiles for the flags its workers count lines under" begin
@@ -541,7 +542,7 @@ end
         @test !occursin("precompiling the env test", out)
         (states, _, _), out = capture_run(() -> run_states(dir; workers = 1, logs = :issues, monitor = false))
         @test all(==(PASSED), values(states))
-        @test occursin("precompiling the env test for 1 profile: tuned", out)
+        VERSION >= v"1.11" && @test occursin("precompiling the env test for 1 profile: tuned", out)
     end
 end
 
@@ -568,8 +569,13 @@ end
             end
             """
         )
-        cached(n) = Runtests.Private.PrecompileHelper.has_fresh_cache(Base.PkgId(Base.UUID(uuids[n]), n), flags;
-                                                     sourcepath = realpath(joinpath(dir, "deps", n, "src", "$n.jl")))
+        cached(n) = if VERSION >= v"1.11"
+            Runtests.Private.PrecompileHelper.has_fresh_cache(Base.PkgId(Base.UUID(uuids[n]), n), flags;
+                                                              sourcepath = realpath(joinpath(dir, "deps", n, "src", "$n.jl")))
+        else
+            cdir = joinpath(first(DEPOT_PATH), "compiled", "v$(VERSION.major).$(VERSION.minor)", n)
+            isdir(cdir) && any(endswith(".ji"), readdir(cdir))
+        end
         return dir, kept, left, cached
     end
     # The output with `/` between directories, as Windows writes `test\qa`.
@@ -611,7 +617,7 @@ end
             write(joinpath(dir, "test", "TestItems.toml"), profile("precompile = [\"$kept\"]\n"))
             (states, _, _), out = run_once(dir)
             @test all(==(PASSED), values(states))
-            @test occursin(stage, out)
+            VERSION >= v"1.11" && @test occursin(stage, out)
             @test cached(kept)
             @test !cached(left)
         end
@@ -620,7 +626,7 @@ end
             write(joinpath(dir, "test", "TestItems.toml"), profile())
             (states, _, _), out = run_once(dir)
             @test all(==(PASSED), values(states))
-            @test occursin(stage, out)
+            VERSION >= v"1.11" && @test occursin(stage, out)
             @test cached(kept) && cached(left)
         end
     end
@@ -656,7 +662,7 @@ VERSION >= v"1.12" && @testset "a profile's julia arguments compile only the pac
     end
 end
 
-@testset "the queue's log is one block, and every compile a line" begin
+VERSION >= v"1.11" && @testset "the queue's log is one block, and every compile a line" begin
     # A package with a profile whose julia flags differ, with items under it in the
     # test environment and in an environment directory: the announcement, the helper
     # lines and the job lines are asserted against its run's output.
@@ -737,14 +743,14 @@ end
     @test count_of(lines[at], "compiled") + count_of(lines[at], "reused") == stale
 end
 
-@testset "the queue's tasks share no variable of `run_queue`" begin
+VERSION >= v"1.11" && @testset "the queue's tasks share no variable of `run_queue`" begin
     # A variable of `run_queue` that one of its closures assigns is one box that every
     # closure shares, and the queue's tasks would race on it.
     P = Runtests.Private
     @test !occursin("Core.Box", string(only(code_lowered(P.run_queue, (P.Run, P.PrecompileQueue)))))
 end
 
-@testset "a job already fresh is counted but not listed" begin
+VERSION >= v"1.11" && @testset "a job already fresh is counted but not listed" begin
     dir = make_pkg(
         "FreshLog",
         "test/t_test.jl" => """
@@ -776,7 +782,7 @@ end
     @test total == length(pre)
 end
 
-@testset "a run off a terminal says what still compiles" begin
+VERSION >= v"1.11" && @testset "a run off a terminal says what still compiles" begin
     # Without a pinned status line there is nothing to see during a long compile,
     # so a quiet run names what is still compiling after a monitor interval goes
     # by without a completion. `monitor_interval = 0` asks for it at once.
@@ -795,7 +801,7 @@ end
     @test occursin(Regex("COMP · +\\d+/\\d+ · direct +· \"SlowPkg\" +· v0\\.1\\.0 +· PASS"), out)
 end
 
-@testset "a name longer than the name column leaves the version unpadded" begin
+VERSION >= v"1.11" && @testset "a name longer than the name column leaves the version unpadded" begin
     # The name column stops at sixty: a name longer than it — an extension's
     # `Package → PackageExt` is the usual case — pushes every column after it
     # out of place, so the version's own padding would only lengthen the line.
@@ -823,7 +829,7 @@ end
     @test occursin(r"v0\.1\.0 {2,}· PASS", only(filter(l -> occursin("\"Dep2\"", l), pre)))
 end
 
-@testset "a helper's EXIT counts what it reused as well as what it compiled" begin
+VERSION >= v"1.11" && @testset "a helper's EXIT counts what it reused as well as what it compiled" begin
     # `Shared` is a dependency of the test environment and of `test/qa`, so the
     # queue holds two jobs for its one cache: the first to build wins, and the
     # other environment's helper answers a job it did not have to compile.
@@ -851,7 +857,7 @@ end
     @test findfirst(l -> occursin(r"⬛ w\d+ · \d\d:\d\d:\d\d · UP ", l), lines) < findfirst(l -> occursin("COMP ·", l), lines)
 end
 
-@testset "worker-pinned caches prevent extension and setup recompile ping-pong" begin
+VERSION >= v"1.11" && @testset "worker-pinned caches prevent extension and setup recompile ping-pong" begin
     P = Runtests.Private
     found, flag_bytes = Dict{Base.PkgId, Vector{String}}(), Dict{String, Int}()
     pinned = P.worker_pinned_caches(Base.CacheFlags(); solo = false, found, flag_bytes)
@@ -927,7 +933,7 @@ end
     @test !occursin("COMP ·", out2)
 end
 
-@testset "workers = 0 precompiles packages and test setups against already-loaded modules" begin
+VERSION >= v"1.11" && @testset "workers = 0 precompiles packages and test setups against already-loaded modules" begin
     work = mktempdir()
     u_dep = next_uuid()
     u_pkg = next_uuid()
@@ -1035,4 +1041,78 @@ end
     @test !occursin("· COMP ·", run2)
     @test !occursin("Precompiling SoloSetup", run2)
     rm(work; force = true, recursive = true)
+end
+
+VERSION < v"1.11" && @testset "Julia 1.10 legacy precompile fallback" begin
+    @testset "a dependency that cannot compile stops the run before its first item" begin
+        tag = string(time_ns(); base = 16)
+        u = next_uuid()
+        broken = "BrokenDep$tag"
+        dir = make_pkg(
+            "BrokenLegacy$tag",
+            "deps/$broken/Project.toml" => "name = \"$broken\"\nuuid = \"$u\"\nversion = \"0.1.0\"\n",
+            "deps/$broken/src/$broken.jl" => "module $broken\nerror(\"broken on purpose\")\nend\n",
+            "test/Project.toml" => "[deps]\n$broken = \"$u\"\n",
+            "test/a_test.jl" => "@testitem \"never runs\" begin\n    @test true\nend\n",
+        )
+        develop_local_paths!(joinpath(dir, "test"), [joinpath(dir, "deps", broken)])
+        err = with_runstate_dir() do _
+            try
+                capture_run(() -> run_states(dir; workers = 1, logs = :issues, monitor = false))
+                nothing
+            catch e
+                e
+            end
+        end
+        @test err isa ConfigError
+        @test occursin("broken on purpose", sprint(showerror, err))
+    end
+
+    @testset "workers = 0 precompiles the test environment and setups" begin
+        tag = string(time_ns(); base = 16)
+        setup = "LegacySoloSetup$tag"
+        dir = make_pkg(
+            "LegacySolo$tag",
+            "test/testsetups/$setup.jl" => "module $setup\nval() = 99\nend\n",
+            "test/a_test.jl" => "@testitem \"solo\" begin\n    using $setup\n    @test $setup.val() == 99\nend\n",
+        )
+        (states, _, _), _ = with_runstate_dir(_ -> capture_run(() -> run_states(dir; workers = 0, logs = :issues, monitor = false)))
+        @test states == Dict("solo" => PASSED)
+    end
+
+    @testset "independent environments and setups precompile concurrently" begin
+        tag = string(time_ns(); base = 16)
+        marks = mktempdir()
+        u1, u2 = next_uuid(), next_uuid()
+        dep1, dep2 = "ConcEnvA$tag", "ConcEnvB$tag"
+        setup1, setup2 = "ConcSetupA$tag", "ConcSetupB$tag"
+        barrier(mine, other, out) = """
+        touch(joinpath($(repr(marks)), $(repr(mine))))
+        deadline = time() + 15.0
+        while !isfile(joinpath($(repr(marks)), $(repr(other)))) && time() < deadline
+            sleep(0.05)
+        end
+        write(joinpath($(repr(marks)), $(repr(out))), isfile(joinpath($(repr(marks)), $(repr(other)))) ? "overlap" : "serial")
+        """
+        dir = make_pkg(
+            "ConcLegacy$tag",
+            "deps/$dep1/Project.toml" => "name = \"$dep1\"\nuuid = \"$u1\"\nversion = \"0.1.0\"\n",
+            "deps/$dep1/src/$dep1.jl" => "module $dep1\n$(barrier("env1.go", "env2.go", "env1.res"))\nend\n",
+            "deps/$dep2/Project.toml" => "name = \"$dep2\"\nuuid = \"$u2\"\nversion = \"0.1.0\"\n",
+            "deps/$dep2/src/$dep2.jl" => "module $dep2\n$(barrier("env2.go", "env1.go", "env2.res"))\nend\n",
+            "test/Project.toml" => "[deps]\n$dep1 = \"$u1\"\n",
+            "test/qa/Project.toml" => "[deps]\n$dep2 = \"$u2\"\n\n[sources]\n$dep2 = {path = \"../../deps/$dep2\"}\n",
+            "test/testsetups/$setup1.jl" => "module $setup1\n$(barrier("s1.go", "s2.go", "s1.res"))\nend\n",
+            "test/testsetups/$setup2.jl" => "module $setup2\n$(barrier("s2.go", "s1.go", "s2.res"))\nend\n",
+            "test/a_test.jl" => "@testitem \"a\" begin\n    using $dep1, $setup1, $setup2\n    @test true\nend\n",
+            "test/qa/b_test.jl" => "@testitem \"b\" begin\n    using $dep2\n    @test true\nend\n",
+        )
+        develop_local_paths!(joinpath(dir, "test"), [joinpath(dir, "deps", dep1)])
+        (states, _, _), _ = with_runstate_dir(_ -> capture_run(() -> run_states(dir; workers = 1, logs = :issues, monitor = false)))
+        @test states == Dict("a" => PASSED, "b" => PASSED)
+        @test read(joinpath(marks, "env1.res"), String) == "overlap"
+        @test read(joinpath(marks, "env2.res"), String) == "overlap"
+        @test read(joinpath(marks, "s1.res"), String) == "overlap"
+        @test read(joinpath(marks, "s2.res"), String) == "overlap"
+    end
 end

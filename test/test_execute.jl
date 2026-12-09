@@ -1,3 +1,4 @@
+using Runtests: RunTestSet
 using Runtests.Private: prepare, execute, report, ItemState, UNSEEN, PASSED, FAILED, ERRORED, TIMEDOUT,
             SKIPPED, CANCELLED, ConfigError, nitems, is_non_pass
 using Logging: Logging
@@ -48,7 +49,7 @@ end
             @test Test isa Module
             loaded(uuid, name) = Base.root_module_exists(Base.PkgId(Base.UUID(uuid), name))
             @test loaded("632efd68-cd41-4e05-bd25-b86dc2150078", "Runtests")
-            @test !loaded("44cfe95a-1eb2-52ea-b672-e2afdf69b78f", "Pkg")
+            @test VERSION < v"1.11" || !loaded("44cfe95a-1eb2-52ea-b672-e2afdf69b78f", "Pkg")
             @test !loaded("1e6cf692-eddd-4d53-88a5-2d735e33781b", "TestEnv")
         end
         """)
@@ -100,7 +101,8 @@ end
         @test [ts.description for ts in outer.results] == ["faulty", "basic"]
         @test !isempty(Runtests.Private.collect_failures(failing.testset))
         @test isempty(Runtests.Private.collect_failures(passing.testset))
-        @test Test.get_test_counts(outer).cumulative_passes >= 6   # one or more from each of Basic's items
+        tc = Test.get_test_counts(outer)
+        @test (tc isa Tuple ? tc[5] : tc.cumulative_passes) >= 6   # one or more from each of Basic's items
     end
 
     @testset "what runtests returns prints as one line, and is a testset like any other" begin
@@ -109,10 +111,11 @@ end
         shown = sprint(show, MIME"text/plain"(), ts)
         @test occursin(r"^\"basic\" testset: \d+ passed · \S+$", shown)
         @test ts.description == "basic"                    # its fields read through
-        @test Test.get_test_counts(ts).cumulative_passes >= 6
+        tc = Test.get_test_counts(ts)
+        @test (tc isa Tuple ? tc[5] : tc.cumulative_passes) >= 6
         # The type a `@testset` makes, with another inside it.
         made = Runtests.Private.without_enclosing_testset() do
-            @testset Runtests.RunTestSet "made" begin
+            @testset RunTestSet "made" begin
                 @test true
                 @testset "inner" begin
                     @test true
@@ -121,11 +124,11 @@ end
         end
         @test made isa Runtests.RunTestSet
         counts = Test.get_test_counts(made)
-        @test counts.passes == 1 && counts.cumulative_passes == 1
+        @test (counts isa Tuple ? (counts[1] == 1 && counts[5] == 1) : (counts.passes == 1 && counts.cumulative_passes == 1))
         @test only(made.results) isa Test.DefaultTestSet   # the only kind a tree holds
         # A failure in it throws at the top, as any testset's does.
         @test_throws Test.TestSetException Runtests.Private.without_enclosing_testset() do
-            @testset Runtests.RunTestSet "failing" begin
+            @testset RunTestSet "failing" begin
                 @test false
             end
         end

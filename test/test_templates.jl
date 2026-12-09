@@ -483,6 +483,7 @@ const PLAIN_ITEM = "@testitem \"plain\" begin\n    @test true\nend\n"
             "test/other_test.jl" => PLAIN_ITEM,
             "test/testtemplates/p_tests_template.jl" => "@testtemplate \"p \$n\" for n in 1:2\n    @test \$n > 0\nend\n")
         dep_id = Base.PkgId(dep_uuid, "ExtraTemplateDep")
+        develop_local_paths!(joinpath(pkg, "test"), [joinpath(pkg, "deps", "ExtraTemplateDep")])
         withenv("RUNTESTS_RUNSTATE_DIR" => mktempdir()) do
             target = Runtests.Private.resolve_target((pkg,))
             env = Runtests.Private.test_env(target)

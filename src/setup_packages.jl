@@ -97,7 +97,7 @@ function plan_setup_packages(target, dir::String, modules::Dict{Symbol, String})
             push!(problems, "$(shown(source)):$(err[1]): $(err[2])")
             continue
         end
-        any(a -> module_expr(a, Symbol(name)) !== nothing, ex.args) ||
+        any(a -> module_expr(a, Symbol(name)) !== nothing, (ex::Expr).args)::Bool ||
             push!(problems, "$(shown(source)): does not define `module $name`")
         if source != entry && ispath(joinpath(dir, name))
             push!(problems, "$(shown(source)): `$name/` is there as well; move one of them aside")

@@ -488,13 +488,13 @@ item(name, body = "@test true"; opts = "") = "@testitem \"$name\" $opts begin\n 
                                                        item("fails", "@test false"))
         root = dirname(@__DIR__)
         env = Pair{String, String}[
-            "JULIA_LOAD_PATH" => join([root, joinpath(root, "test"), ""], Sys.iswindows() ? ';' : ':'),
+            "JULIA_LOAD_PATH" => test_load_path(),
             "RUNTESTS_RUNSTATE_DIR" => mktempdir(),
         ]
         for k in ("JULIA_DEPOT_PATH", "JULIA_PKG_OFFLINE")
             haskey(ENV, k) && push!(env, k => ENV[k])
         end
-        cmd = setenv(`$(Base.julia_cmd()) --project=$root --startup-file=no -e "using Runtests; Runtests.serve(ARGS[1])" $dir`, env...)
+        cmd = setenv(`$(Base.julia_cmd()) --project=$(test_project()) --startup-file=no -e "using Runtests; Runtests.serve(ARGS[1])" $dir`, env...)
         err = Base.BufferStream()
         proc = open(pipeline(cmd; stderr = err), "r+")
         lines = String[]

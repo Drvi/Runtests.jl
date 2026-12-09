@@ -27,8 +27,13 @@ module Private
 
 Base.Experimental.@optlevel 1
 
-using Base.ScopedValues: ScopedValue, with
-using Logging: Logging, with_logger, current_logger
+@static if isdefined(Base, :ScopedValues)
+    using Base.ScopedValues: ScopedValue, with
+    using Logging: Logging, with_logger, current_logger
+else
+    using ScopedValues: ScopedValue, with, with_logger, current_logger
+    using Logging: Logging
+end
 using Random: Random, RandomDevice
 using Test
 using Test: Test
@@ -1044,8 +1049,10 @@ for name in names(Test)
     startswith(string(name), "@") && @eval export $name
 end
 
-public activate_mono, serve_mono, current_testitem, on_failure, artifacts_dir, logs,
-    activate, deactivate, is_activated, debug, setups_to_packages, serve,
-    ConfigError, ChoresError, NoTestsError, ScanFailure, RunTestSet, read_run_state, TestItemEvent
+@static if VERSION >= v"1.11"
+    eval(Expr(:public, :activate_mono, :serve_mono, :current_testitem, :on_failure, :artifacts_dir, :logs,
+              :activate, :deactivate, :is_activated, :debug, :setups_to_packages, :serve,
+              :ConfigError, :ChoresError, :NoTestsError, :ScanFailure, :RunTestSet, :read_run_state, :TestItemEvent))
+end
 
 end # module Runtests

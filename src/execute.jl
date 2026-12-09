@@ -1093,7 +1093,7 @@ const PRESPAWN_CONNECT_TIMEOUT = 600
 # environment's extension and setup caches on every run) while still overlapping Julia
 # boot + `Runtests` load with `precompile_phase`.
 function prespawn_workers!(run::Run, p::Plan)
-    (single_process(p) || isempty(run.slots)) && return nothing
+    (VERSION < v"1.11" || single_process(p) || isempty(run.slots)) && return nothing
     # Julia 1.12 on Windows intermittently aborts with 0xC0000005 when pre-spawned
     # worker processes sit open across precompilation (observed on 1.12.7 only; 1.11,
     # 1.13, and 1.14 are unaffected). Start workers on demand there.

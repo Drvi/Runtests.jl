@@ -48,7 +48,16 @@ function cache_flags_from(text::AbstractString)
     f = ex isa Expr && ex.head === :tuple ? Any[a === :nothing ? nothing : a for a in ex.args] : Any[]
     T = Base.CacheFlags
     length(f) == fieldcount(T) || return nothing
-    return T((convert(fieldtype(T, i), f[i]) for i in 1:fieldcount(T))...)
+    @static if VERSION < v"1.11"
+        bits = UInt8(convert(Bool, f[1])) |
+               (UInt8(convert(Int, f[2]) & 3) << 1) |
+               (UInt8(convert(Int, f[3]) & 3) << 3) |
+               (UInt8(convert(Bool, f[4])) << 5) |
+               (UInt8(convert(Int, f[5]) & 3) << 6)
+        return T(bits)
+    else
+        return T((convert(fieldtype(T, i), f[i]) for i in 1:fieldcount(T))...)
+    end
 end
 
 # A field may hold any text: backslashes, tabs and line ends are escaped.
@@ -98,9 +107,12 @@ function has_fresh_cache(pkg::Base.PkgId, flags::Base.CacheFlags;
     # only, and the function behind it takes them.
     @static if hasmethod(Base.isprecompiled, Tuple{Base.PkgId}, (:flags,))
         return Base.isprecompiled(pkg; flags, ignore_loaded = true, kw...)
-    else
+    elseif isdefined(Base, :compilecache_freshest_path)
         return Base.compilecache_freshest_path(pkg; flags, ignore_loaded = true,
                                                verify_checksums = false, kw...) !== nothing
+    else
+        # Julia 1.10 cannot check cache freshness for flags other than this process's own.
+        return flags == Base.CacheFlags() && Base.isprecompiled(pkg; ignore_loaded = true, kw...)
     end
 end
 """
@@ -123,32 +135,36 @@ function freshest_path(pkg::Base.PkgId, flags::Base.CacheFlags;
                        sourcepath::Union{Nothing, String} = nothing,
                        cachepaths::Union{Nothing, Vector{String}} = nothing,
                        ignore_loaded::Bool = true)
-    # The package's own files from the depot, whatever `cachepath_cache` holds for it,
-    # built for `flags`: Julia's check rejects a file of other flags only once it has
-    # parsed the whole of its header, most of what a check costs, again for every set
-    # of flags a run asks for.
-    requested = Base._cacheflag_to_uint8(flags)
-    candidates = cachepaths === nothing ? get!(() -> Base.find_all_in_cache_path(pkg), found, pkg) : cachepaths
-    matching = filter(candidates) do path
-        actual = get!(() -> cache_flags_byte(path), flag_bytes, path)
-        actual < 0 || ccall(:jl_match_cache_flags, UInt8, (UInt8, UInt8), requested, UInt8(actual)) != 0
-    end
-    isempty(matching) && return nothing
-    kw = sourcepath === nothing ? (;) : source_kwarg(sourcepath)
-    try
-        # 1.13 renamed the function; before, `compilecache_path` takes the same keywords.
-        # From 1.13 the checksum of each image file is left out: reading every image is
-        # most of the cost of the check, and Julia checks it when a worker loads the image.
-        @static if isdefined(Base, :compilecache_freshest_path)
-            return Base.compilecache_freshest_path(pkg; ignore_loaded, stale_cache, cachepath_cache,
-                                                   cachepaths = matching, flags, verify_checksums = false, kw...)
-        else
-            return Base.compilecache_path(pkg; ignore_loaded, stale_cache, cachepath_cache,
-                                          cachepaths = matching, flags, kw...)
-        end
-    catch e
-        e isa InterruptException && rethrow()
+    @static if VERSION < v"1.11"
         return nothing
+    else
+        # The package's own files from the depot, whatever `cachepath_cache` holds for it,
+        # built for `flags`: Julia's check rejects a file of other flags only once it has
+        # parsed the whole of its header, most of what a check costs, again for every set
+        # of flags a run asks for.
+        requested = Base._cacheflag_to_uint8(flags)
+        candidates = cachepaths === nothing ? get!(() -> Base.find_all_in_cache_path(pkg), found, pkg) : cachepaths
+        matching = filter(candidates) do path
+            actual = get!(() -> cache_flags_byte(path), flag_bytes, path)
+            actual < 0 || ccall(:jl_match_cache_flags, UInt8, (UInt8, UInt8), requested, UInt8(actual)) != 0
+        end
+        isempty(matching) && return nothing
+        kw = sourcepath === nothing ? (;) : source_kwarg(sourcepath)
+        try
+            # 1.13 renamed the function; before, `compilecache_path` takes the same keywords.
+            # From 1.13 the checksum of each image file is left out: reading every image is
+            # most of the cost of the check, and Julia checks it when a worker loads the image.
+            @static if isdefined(Base, :compilecache_freshest_path)
+                return Base.compilecache_freshest_path(pkg; ignore_loaded, stale_cache, cachepath_cache,
+                                                       cachepaths = matching, flags, verify_checksums = false, kw...)
+            else
+                return Base.compilecache_path(pkg; ignore_loaded, stale_cache, cachepath_cache,
+                                              cachepaths = matching, flags, kw...)
+            end
+        catch e
+            e isa InterruptException && rethrow()
+            return nothing
+        end
     end
 end
 
@@ -157,27 +173,31 @@ function cache_for_build_id(pkg::Base.PkgId, build_id::UInt128, flags::Base.Cach
                             sourcepath::Union{Nothing, String} = nothing,
                             found::Dict{Base.PkgId, Vector{String}} = Dict{Base.PkgId, Vector{String}}(),
                             flag_bytes::Dict{String, Int} = Dict{String, Int}())::Union{Nothing, String}
-    build_id == 0 && return nothing
-    src = sourcepath === nothing ? package_source(pkg) : package_source_from(sourcepath)
-    src === nothing && return nothing
-    requested = Base._cacheflag_to_uint8(flags)
-    for path in get!(() -> Base.find_all_in_cache_path(pkg), found, pkg)
-        actual = get!(() -> cache_flags_byte(path), flag_bytes, path)
-        (actual < 0 || ccall(:jl_match_cache_flags, UInt8, (UInt8, UInt8), requested, UInt8(actual)) != 0) || continue
-        ok = try
-            @static if isdefined(Base, :compilecache_freshest_path)
-                Base.stale_cachefile(pkg, build_id, src, path; ignore_loaded = true, requested_flags = flags,
-                                     verify_checksums = false) !== true
-            else
-                Base.stale_cachefile(pkg, build_id, src, path; ignore_loaded = true, requested_flags = flags) !== true
+    @static if VERSION < v"1.11"
+        return nothing
+    else
+        build_id == 0 && return nothing
+        src = sourcepath === nothing ? package_source(pkg) : package_source_from(sourcepath)
+        src === nothing && return nothing
+        requested = Base._cacheflag_to_uint8(flags)
+        for path in get!(() -> Base.find_all_in_cache_path(pkg), found, pkg)
+            actual = get!(() -> cache_flags_byte(path), flag_bytes, path)
+            (actual < 0 || ccall(:jl_match_cache_flags, UInt8, (UInt8, UInt8), requested, UInt8(actual)) != 0) || continue
+            ok = try
+                @static if isdefined(Base, :compilecache_freshest_path)
+                    Base.stale_cachefile(pkg, build_id, src, path; ignore_loaded = true, requested_flags = flags,
+                                         verify_checksums = false) !== true
+                else
+                    Base.stale_cachefile(pkg, build_id, src, path; ignore_loaded = true, requested_flags = flags) !== true
+                end
+            catch e
+                e isa InterruptException && rethrow()
+                false
             end
-        catch e
-            e isa InterruptException && rethrow()
-            false
+            ok && return path
         end
-        ok && return path
+        return nothing
     end
-    return nothing
 end
 
 # The flags a cache file was built for: the byte that follows the header Julia checks
@@ -255,7 +275,7 @@ end
 # FileWatching's hooks, `f()` alone, as Base does.
 function with_cache_lock(f, pkg::Base.PkgId, flags::Base.CacheFlags)
     (isdefined(Base, :mkpidlock_hook) && isdefined(Base, :trymkpidlock_hook)) || return f()
-    pidfile = Base.compilecache_pidfile_path(pkg; flags)
+    pidfile = @static VERSION >= v"1.11" ? Base.compilecache_pidfile_path(pkg; flags) : Base.compilecache_pidfile_path(pkg)
     stale_age = Base.compilecache_pidlock_stale_age
     got = @invokelatest Base.trymkpidlock_hook(f, pidfile; stale_age)
     got === false || return got
@@ -293,9 +313,13 @@ function compile(pkg::Base.PkgId, args::Cmd, flags::Base.CacheFlags;
             # `keep_loaded_modules = false` for fresh worker processes so they are not
             # held to whatever this process loaded; `true` for in-process (`workers = 0`)
             # compiles so caches match the builds already loaded here.
-            c = Base.compilecache(pkg, source, out, out, keep_loaded_modules;
+            c = @static if VERSION >= v"1.11"
+                Base.compilecache(pkg, source, out, out, keep_loaded_modules;
                                   flags = strict && STRICT ? `$args --compiled-modules=strict` : args,
                                   cacheflags = flags, loadable_exts, kw...)
+            else
+                Base.compilecache(pkg, source, out, out, keep_loaded_modules; loadable_exts)
+            end
             # Returned, not thrown: the module cannot be precompiled, as a module that
             # declares `__precompile__(false)` or that loads a module that loads it.
             # Julia's precompiler marks it and goes on.

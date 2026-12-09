@@ -1641,8 +1641,8 @@ end
             """)
         with_runstate_dir() do dir
             script = "using Runtests; Runtests.runtests($(repr(pkg)); workers = 1, monitor = false)"
-            cmd = addenv(`$(Base.julia_cmd()) $(OTHER_BOUNDS.arg) --project=$repo --startup-file=no -e $script`,
-                         "JULIA_LOAD_PATH" => join([repo, joinpath(repo, "test"), ""], Runtests.Private.PATHSEP),
+            cmd = addenv(`$(Base.julia_cmd()) $(OTHER_BOUNDS.arg) --project=$(test_project()) --startup-file=no -e $script`,
+                         "JULIA_LOAD_PATH" => test_load_path(),
                          "RUNTESTS_RUNSTATE_DIR" => dir)
             @test success(pipeline(cmd; stdout = devnull, stderr = devnull))
             recorded = only(runstate_files(pkg))

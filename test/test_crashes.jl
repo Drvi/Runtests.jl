@@ -362,9 +362,9 @@ function interrupted_run(; items = 4, julia_args = String[], monitor = false, de
         err = Base.BufferStream()
         log = Base.BufferStream()
         proc = run(pipeline(
-            setenv(`$(Base.julia_cmd()) $julia_args --project=$(REPO_ROOT) --startup-file=no $path`,
+            setenv(`$(Base.julia_cmd()) $julia_args --project=$(test_project()) --startup-file=no $path`,
                    child_env(
-                       "JULIA_LOAD_PATH" => string(REPO_ROOT, ":", joinpath(REPO_ROOT, "test"), ":"),
+                       "JULIA_LOAD_PATH" => test_load_path(),
                        "RUNTESTS_RUNSTATE_DIR" => mktempdir(),
                        "RUNTESTS_READY_DIR" => dirname(ready),
                        "RUNTESTS_CUT" => cut ? "1" : "0",

@@ -1,9 +1,31 @@
 # Shared machinery for the tests that run a whole suite: building a throwaway
 # package, running it, and reading back what happened and what was printed.
 
-using Runtests.Private: prepare, execute, exclusively, report, nitems, prepare_mono, Target
+using Runtests.Private: prepare, execute, exclusively, report, nitems, prepare_mono, Target, with
 using Runtests: RuntestsWorkers
+using Pkg: Pkg
 using TOML: TOML
+
+# Active project and load path for child `julia` processes in tests so they use the
+# environment resolved for this Julia version rather than a repo-root Manifest.toml.
+test_project() = something(Base.active_project(), dirname(@__DIR__))
+test_load_path() = join(["@", dirname(test_project()), ""], Runtests.Private.PATHSEP)
+
+# Register local path dependencies via `Pkg.develop` on Julia 1.10, which ignores
+# `[sources]` in `Project.toml`.
+function develop_local_paths!(proj_dir::AbstractString, paths::AbstractVector{<:AbstractString})
+    VERSION >= v"1.11" && return nothing
+    orig = Base.active_project()
+    try
+        withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
+            Pkg.activate(proj_dir; io = devnull)
+            Pkg.develop([Pkg.PackageSpec(; path = String(p)) for p in paths]; io = devnull)
+        end
+    finally
+        Base.set_active_project(orig)
+    end
+    return nothing
+end
 
 # Fixture packages are written to a tempdir rather than checked in when their
 # content is the thing under test: a profile, a broken layout, an item that has to
@@ -120,6 +142,7 @@ function with_runtests_dep!(ws, names)
         t["deps"]["Runtests"] = "632efd68-cd41-4e05-bd25-b86dc2150078"
         get!(Dict{String, Any}, t, "sources")["Runtests"] = Dict("path" => pkgdir(Runtests))
         open(io -> TOML.print(io, t), path, "w")
+        develop_local_paths!(dirname(path), [pkgdir(Runtests)])
     end
     return ws
 end
@@ -231,7 +254,7 @@ end
 # Run `f()` with `INSPECT_SECONDS_OVERRIDE` reduced for timeout tests that do not check
 # profile/backtrace output, saving ~2.3s per timeout without changing default behavior.
 with_fast_inspect(f; seconds::Float64 = 0.05) =
-    Base.ScopedValues.with(f, RuntestsWorkers.INSPECT_SECONDS_OVERRIDE => seconds)
+    with(f, RuntestsWorkers.INSPECT_SECONDS_OVERRIDE => seconds)
 
 # The runner shows a child's output only when its file fails, so there each
 # captured output is echoed: an assertion about it fails next to what it read.

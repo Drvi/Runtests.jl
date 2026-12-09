@@ -8,7 +8,7 @@ using Runtests.Private: prepare, execute, exclusively, nitems, read_config, read
     ItemSpec, PASSED, FAILED, ERRORED, SKIPPED, EVENT_ATTEMPT
 using Runtests.RuntestsWorkers: RuntestsWorkers, artifacts_log_path, ARTIFACT_FILES, ARTIFACT_PRODUCERS,
     PENDING_ARTIFACTS, finish_artifacts
-using Base.ScopedValues: with
+using Runtests.Private: with
 
 # The items of one run, each a case the run must get right; `ENV["RUNTESTS_ART_MARKS"]`
 # is where an item leaves word of what it saw, and where a producer that must not run
@@ -264,7 +264,7 @@ function check_art_run(states, run, p, out, marks)
         i = art_index(p, "producers that fail")
         @test states["producers that fail"] === FAILED
         counts = Test.get_test_counts(run.statuses.testsets[i])
-        @test (counts.fails, counts.errors) == (1, 0)
+        @test (counts isa Tuple ? (counts[2], counts[3]) : (counts.fails, counts.errors)) == (1, 0)
         log = art_read(art_log(run, p, "producers that fail"))
         @test occursin("the first producer fails", log)
         @test occursin("producer 2 (producer_2/): a test in it did not pass", log)

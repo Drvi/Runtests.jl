@@ -1163,10 +1163,11 @@ function build_runtests_base_env()
             continue
         end
         src_deps = manifest_entries(toml)
-        in_manifest = any(
+        entries = get(src_deps, pkgid.name, nothing)
+        in_manifest = entries isa AbstractVector && any(
             e -> e isa AbstractDict && string(get(e, "uuid", "")) == rt_uuid,
-            get(src_deps, pkgid.name, Any[])
-        )
+            entries
+        )::Bool
         is_root = get(parse_project(pf), "uuid", "") == rt_uuid
         (in_manifest || is_root) || continue
 
@@ -1327,9 +1328,78 @@ function write_environment(dir::AbstractString, prof::Profile, root::AbstractStr
     return nothing
 end
 
+@static if VERSION < v"1.11"
+    # Julia 1.10's Pkg ignores `[sources]` in `Project.toml`. Walk `[sources]` from
+    # `dir/Project.toml` and any local path deps reachable through their `[sources]`
+    # or `Manifest.toml` so `Pkg.develop` registers them before resolving.
+    function legacy_path_sources(dir::AbstractString)
+        paths = String[]
+        seen = Set{String}()
+        queue = String[dir]
+        while !isempty(queue)
+            cur = popfirst!(queue)
+            pf = project_file(cur)
+            pf === nothing && continue
+            proj = parse_project(pf)
+            for (_, entry) in toml_table(proj, "sources")
+                entry isa AbstractDict || continue
+                p = get(entry, "path", nothing)
+                p isa AbstractString || continue
+                full = normpath(joinpath(cur, p))
+                canon = ispath(full) ? realpath(full) : full
+                canon in seen && continue
+                push!(seen, canon)
+                push!(paths, canon)
+                isdir(canon) && push!(queue, canon)
+            end
+            mf = Base.project_file_manifest_path(pf)
+            (mf !== nothing && isfile(mf)) || continue
+            mtoml = try TOML.parsefile(mf) catch; nothing end
+            mtoml === nothing && continue
+            mdir = dirname(abspath(mf))
+            deps_map = manifest_entries(mtoml)
+            needed = Set{String}(keys(toml_table(proj, "deps")))
+            mqueue = collect(needed)
+            while !isempty(mqueue)
+                dname = popfirst!(mqueue)
+                entries = get(deps_map, dname, nothing)
+                entries isa AbstractVector || continue
+                for entry in entries
+                    entry isa AbstractDict || continue
+                    p = get(entry, "path", nothing)
+                    if p isa AbstractString
+                        full = normpath(joinpath(mdir, p))
+                        canon = ispath(full) ? realpath(full) : full
+                        if !(canon in seen)
+                            push!(seen, canon)
+                            push!(paths, canon)
+                            isdir(canon) && push!(queue, canon)
+                        end
+                    end
+                    sub = get(entry, "deps", nothing)
+                    if sub isa AbstractVector
+                        for s in sub
+                            s isa AbstractString && !(s in needed) && (push!(needed, s); push!(mqueue, s))
+                        end
+                    elseif sub isa AbstractDict
+                        for s in keys(sub)
+                            s isa AbstractString && !(s in needed) && (push!(needed, s); push!(mqueue, s))
+                        end
+                    end
+                end
+            end
+        end
+        return paths
+    end
+end
+
 function resolve_environment(dir::AbstractString, prof::Profile)
     with_pkg_isolated("could not build the environment of $(relpath_or_path(prof.environment)): ") do Pkg, _
         Pkg.activate(dir; io = devnull)
+        @static if VERSION < v"1.11"
+            specs = [Pkg.PackageSpec(; path) for path in legacy_path_sources(dir)]
+            isempty(specs) || Pkg.develop(specs; io = devnull)
+        end
         Pkg.resolve(; io = devnull)
         Pkg.instantiate(; io = devnull)
     end

@@ -125,6 +125,7 @@ using TOML: TOML
             """)
             write(joinpath(pkg, "src", "UsesLocalDep.jl"), "module UsesLocalDep\nusing LocalDep\nend\n")
             write(joinpath(pkg, "test", "a_test.jl"), """@testitem "ok" begin\n @test true\n end\n""")
+            develop_local_paths!(pkg, [dep])
             target = Target(pkg, joinpath(pkg, "Project.toml"), joinpath(pkg, "test"), String[], Int32(0))
 
             env1 = test_env(target)

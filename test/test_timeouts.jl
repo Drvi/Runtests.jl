@@ -159,7 +159,7 @@ using Runtests.Private: PASSED, FAILED, ERRORED, TIMEDOUT, UNSEEN, collect_failu
             (states, run, _), out = capture_run(() -> run_states(dir; workers, logs=:issues, monitor=false))
             @test states["checked once"] === PASSED
             tc = Test.get_test_counts(run.statuses.testsets[1])
-            @test tc.passes + tc.cumulative_passes == 1
+            @test (tc isa Tuple ? tc[1] + tc[5] : tc.passes + tc.cumulative_passes) == 1
             @test !occursin("HOOK", out)
         end
     end
@@ -251,7 +251,7 @@ end
         with_runstate_dir() do _
             t0 = time()
             err, out = capture_run() do
-                Base.ScopedValues.with(Runtests.Private.STALL_LIMIT_OVERRIDE => limit) do
+                Runtests.Private.with(Runtests.Private.STALL_LIMIT_OVERRIDE => limit) do
                     p, target = Runtests.Private.prepare((dir,); workers, logs=:issues, monitor=true, announce=false)
                     try
                         Runtests.Private.execute(p, target)

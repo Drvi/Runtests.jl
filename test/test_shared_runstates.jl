@@ -208,8 +208,8 @@ end
             Runtests.runtests($(repr(pkg)); workers = 0, monitor = false)
             """
         artifacts = mktempdir()
-        cmd = addenv(`$(Base.julia_cmd()) --project=$(SHARED_REPO) --startup-file=no -e $script`,
-                     "JULIA_LOAD_PATH" => join([SHARED_REPO, joinpath(SHARED_REPO, "test"), ""], Runtests.Private.PATHSEP),
+        cmd = addenv(`$(Base.julia_cmd()) --project=$(test_project()) --startup-file=no -e $script`,
+                     "JULIA_LOAD_PATH" => test_load_path(),
                      "RUNTESTS_RUNSTATE_DIR" => dir, "RUNTESTS_ARTIFACT_DIR" => artifacts)
         logs = [Base.BufferStream() for _ in 1:nruns]
         procs = [run(pipeline(cmd; stdout = logs[k], stderr = logs[k]); wait = false) for k in 1:nruns]

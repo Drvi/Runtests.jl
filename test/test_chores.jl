@@ -192,8 +192,8 @@ end)
             fails = count(_ -> !redirect_stdout(() -> Runtests.chores(ARGS[1]; dry_run = true), devnull), 1:10)
             print(Threads.nthreads(), " threads, ", fails, " failed")
             """
-        cmd = addenv(`$(Base.julia_cmd()) --threads=4 --project=$repo --startup-file=no -e $script $pkg`,
-                     "JULIA_LOAD_PATH" => join([repo, joinpath(repo, "test"), ""], Runtests.Private.PATHSEP),
+        cmd = addenv(`$(Base.julia_cmd()) --threads=4 --project=$(test_project()) --startup-file=no -e $script $pkg`,
+                     "JULIA_LOAD_PATH" => test_load_path(),
                      "RUNTESTS_RUNSTATE_DIR" => mktempdir())
         @test read(cmd, String) == "4 threads, 0 failed"
     end

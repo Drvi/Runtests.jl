@@ -4,7 +4,7 @@ In this tutorial, you give a small package a test suite that Runtests runs. You 
 
 ## Make a package
 
-You need Julia 1.11 or later. Start Julia in an empty directory and make a package named `Geometry`:
+You need Julia 1.10 or later. Start Julia in an empty directory and make a package named `Geometry`:
 
 ```julia
 using Pkg

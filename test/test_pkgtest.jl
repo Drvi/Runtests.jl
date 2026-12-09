@@ -9,6 +9,11 @@ using Pkg: Pkg
     work = mktempdir()
     pkg = joinpath(work, "Standalone.jl")
     cp(fixture("Standalone.jl"), pkg)
+    # Remove any untracked Manifest*.toml from the local fixture checkout so Pkg.test
+    # does not choke on a manifest resolved by a different Julia version.
+    for d in (pkg, joinpath(pkg, "test")), f in readdir(d)
+        startswith(f, "Manifest") && endswith(f, ".toml") && rm(joinpath(d, f); force = true)
+    end
     testenv = joinpath(pkg, "test")
     runs = joinpath(work, "runs")
 
@@ -44,10 +49,22 @@ using Pkg: Pkg
     end
 
     @testset "run through Pkg.test, whose environment is a temporary one" begin
+        pkg_for_test = pkg
+        if VERSION < v"1.11"
+            # Julia 1.10's Pkg.test errors ("can not merge projects") when `test/Manifest.toml`
+            # also has the package under test `dev`'d; a 1.10 `test/Project.toml` only lists
+            # test dependencies (Runtests here) and Pkg.test injects the package itself.
+            pkg_for_test = joinpath(work, "StandalonePkgTest.jl")
+            cp(fixture("Standalone.jl"), pkg_for_test)
+            for d in (pkg_for_test, joinpath(pkg_for_test, "test")), f in readdir(d)
+                startswith(f, "Manifest") && endswith(f, ".toml") && rm(joinpath(d, f); force = true)
+            end
+            develop_local_paths!(joinpath(pkg_for_test, "test"), [runtests_root])
+        end
         script = joinpath(work, "viapkg.jl")
         write(script, """
         using Pkg
-        Pkg.activate($(repr(pkg)); io=devnull)
+        Pkg.activate($(repr(pkg_for_test)); io=devnull)
         Pkg.test("Standalone")
         """)
         ok, log = run_script(`$(Base.julia_cmd()) --startup-file=no $script`, "viapkg.log")

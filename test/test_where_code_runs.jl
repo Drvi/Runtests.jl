@@ -226,6 +226,14 @@ end
         out = mktempdir()
         pkg = write_package(mktempdir(), "WhereUnderPkg",
                             [where_files("WhereUnderPkg", out); "test/runtests.jl" => "using Runtests\nRuntests.runtests()\n"])
+        if VERSION < v"1.11"
+            # Julia 1.10's Pkg.test injects the package under test itself; leaving it in
+            # `test/Project.toml` without a registry entry makes `Pkg.develop` fail.
+            tp = joinpath(pkg, "test", "Project.toml")
+            t = TOML.parsefile(tp)
+            delete!(get(t, "deps", Dict{String, Any}()), "WhereUnderPkg")
+            open(io -> TOML.print(io, t), tp, "w")
+        end
         with_runtests_dep!(pkg, ["."])
         script = joinpath(mktempdir(), "pkgtest.jl")
         write(script, "using Pkg\nPkg.activate($(repr(pkg)); io = devnull)\nPkg.test(\"WhereUnderPkg\")\n")

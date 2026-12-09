@@ -14,7 +14,9 @@ const DEPS = fixture("TestDeps.jl")
     @testset "every exported name has help at the REPL" begin
         # A comment between a docstring and its definition detaches the docstring.
         for name in names(Runtests)
-            @test Base.Docs.hasdoc(Runtests, name)
+            has = isdefined(Base.Docs, :hasdoc) ? Base.Docs.hasdoc(Runtests, name) :
+                  !occursin("No documentation found.", string(Base.Docs.doc(Base.Docs.Binding(Runtests, name))))
+            @test has
         end
     end
 

@@ -1370,11 +1370,17 @@ function Test.finish(ts::RunTestSet; kwargs...)
     Test.finish(ts.testset; kwargs...)
     return ts
 end
-Test.results(ts::RunTestSet) = Test.results(ts.testset)
-Test.print_verbose(ts::RunTestSet) = Test.print_verbose(ts.testset)
+@static if isdefined(Test, :results)
+    Test.results(ts::RunTestSet) = Test.results(ts.testset)
+end
+@static if isdefined(Test, :print_verbose)
+    Test.print_verbose(ts::RunTestSet) = Test.print_verbose(ts.testset)
+end
 Test.get_test_counts(ts::RunTestSet) = Test.get_test_counts(ts.testset)
 Test.get_alignment(ts::RunTestSet, depth::Int) = Test.get_alignment(ts.testset, depth)
-Test.format_duration(ts::RunTestSet) = Test.format_duration(ts.testset)
+@static if isdefined(Test, :format_duration)
+    Test.format_duration(ts::RunTestSet) = Test.format_duration(ts.testset)
+end
 Test.filter_errors(ts::RunTestSet) = Test.filter_errors(ts.testset)
 @static if isdefined(Test, :get_rng)   # from Julia 1.12
     Test.get_rng(ts::RunTestSet) = Test.get_rng(ts.testset)
@@ -1385,14 +1391,30 @@ Test.print_test_results(ts::RunTestSet, depth_pad = 0) = Test.print_test_results
     Test.anynonpass(ts::RunTestSet) = Test.anynonpass(ts.testset)
 end
 
+@static if isdefined(Test, :format_duration)
+    function test_totals(ts::Test.DefaultTestSet)
+        tc = Test.get_test_counts(ts)
+        dur = ts.time_end > 0 ? Test.format_duration(ts) : ""
+        return (passes = tc.passes + tc.cumulative_passes,
+                fails = tc.fails + tc.cumulative_fails,
+                errors = tc.errors + tc.cumulative_errors,
+                broken = tc.broken + tc.cumulative_broken,
+                duration = dur)
+    end
+else
+    function test_totals(ts::Test.DefaultTestSet)
+        p, f, e, b, cp, cf, ce, cb, dur = Test.get_test_counts(ts)
+        return (passes = p + cp, fails = f + cf, errors = e + ce, broken = b + cb, duration = dur)
+    end
+end
+
 # One line: the testset's name and what it counted, inside other output too.
 function Base.show(io::IO, ts::RunTestSet)
-    tc = Test.get_test_counts(ts.testset)
-    counts = (tc.passes + tc.cumulative_passes => "passed", tc.fails + tc.cumulative_fails => "failed",
-              tc.errors + tc.cumulative_errors => "errored", tc.broken + tc.cumulative_broken => "broken")
+    t = test_totals(ts.testset)
+    counts = (t.passes => "passed", t.fails => "failed", t.errors => "errored", t.broken => "broken")
     shown = [string(n, " ", what) for (n, what) in counts if n > 0]
     print(io, repr(ts.testset.description), " testset: ", isempty(shown) ? "no tests" : join(shown, ", "))
-    ts.testset.time_end > 0 && print(io, " · ", Test.format_duration(ts.testset))
+    !isempty(t.duration) && print(io, " · ", t.duration)
     return nothing
 end
 
@@ -1421,8 +1443,8 @@ function ensure_nonpass_recorded!(root::Test.DefaultTestSet, run)
     st = run.statuses
     nonpass = [i for i in 1:nitems(p) if st.state[i] !== PASSED && st.state[i] !== SKIPPED]
     isempty(nonpass) && return nothing
-    tc = Test.get_test_counts(root)
-    tc.fails + tc.errors + tc.cumulative_fails + tc.cumulative_errors > 0 && return nothing
+    t = test_totals(root)
+    t.fails + t.errors > 0 && return nothing
     shown = join((repr(p.items.name[i]) for i in Iterators.take(nonpass, 5)), ", ")
     msg = string(length(nonpass), " of ", plural(nitems(p), "test item"),
                  " did not pass without recording a test failure (a Runtests bug): ",

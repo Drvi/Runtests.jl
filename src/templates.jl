@@ -384,8 +384,14 @@ function precompile_template_env(project::Union{Nothing, String}, paths::Vector{
     project === nothing && return nothing
     try
         in_worker_environment(project, paths) do
-            Base.Precompilation.precompilepkgs(; io = stdout, ignore_loaded = true,
-                                               warn_loaded = false, strict = false)
+            @static if VERSION >= v"1.11"
+                Base.Precompilation.precompilepkgs(; io = stdout, ignore_loaded = true,
+                                                   warn_loaded = false, strict = false)
+            else
+                with_pkg_isolated("precompilation of the test environment failed: ") do Pkg, _
+                    Pkg.precompile(; io = stdout, warn_loaded = false, strict = false, already_instantiated = true)
+                end
+            end
         end
     catch e
         is_interrupt(e) && rethrow()

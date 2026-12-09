@@ -56,7 +56,8 @@ root_rel(ps) = [slashed(relpath(r, ps.workspace)) for r in ps.root]
         @test Core.eval(m, :chores_mono) === Runtests.chores_mono
         # The rest of the combined-run API is public under the prefix.
         for name in (:activate_mono, :serve_mono)
-            @test Base.ispublic(Runtests, name) && !Base.isexported(Runtests, name)
+            @test (isdefined(Base, :ispublic) ? Base.ispublic(Runtests, name) : isdefined(Runtests, name)) &&
+                  !Base.isexported(Runtests, name)
         end
     end
 

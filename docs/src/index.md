@@ -22,7 +22,7 @@ With the run state, you can run the failures again with `Runtests.runtestsf()`, 
 
 ## Install
 
-Runtests requires Julia 1.11 or later. Add it to the test dependencies of your package. If your package has a `test/Project.toml`, add Runtests to that environment:
+Runtests requires Julia 1.10 or later. Add it to the test dependencies of your package. If your package has a `test/Project.toml`, add Runtests to that environment:
 
 ```julia
 using Pkg

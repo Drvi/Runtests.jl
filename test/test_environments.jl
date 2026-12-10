@@ -349,6 +349,45 @@ end
             end
         end
 
+        @testset "an environment whose Julia compat is unsatisfied names the project and skip_environment" begin
+            pkg = env_pkg("EnvFutureJulia")
+            open(joinpath(pkg, "test", "qa", "Project.toml"), "a") do io
+                print(io, "\n[compat]\njulia = \"99\"\n")
+            end
+            prof = Profile(:default; environment = joinpath(pkg, "test", "qa"))
+            if VERSION >= v"1.12"
+                logs, err = Test.collect_test_logs(; min_level = Base.CoreLogging.Warn) do
+                    try
+                        environment_project(prof, pkg)
+                        nothing
+                    catch e
+                        e
+                    end
+                end
+                @test isempty(filter(l -> occursin("julia", lowercase(string(l.message))), logs))
+                @test err isa ConfigError
+                msg = sprint(showerror, err)
+                @test occursin(joinpath("test", "qa", "Project.toml"), msg)
+                @test occursin("julia = \"99\"", msg)
+                @test occursin(string(VERSION), msg)
+                @test occursin("skip_environment = \"test/qa\"", msg)
+                @test !occursin("runtests_environment_", msg)
+            else
+                logs, built = Test.collect_test_logs(; min_level = Base.CoreLogging.Warn) do
+                    environment_project(prof, pkg)
+                end
+                @test isdir(built)
+                compat_logs = filter(l -> occursin("julia", lowercase(string(l.message))), logs)
+                @test length(compat_logs) == 1
+                msg = string(only(compat_logs).message)
+                @test occursin(joinpath("test", "qa", "Project.toml"), msg)
+                @test occursin("julia = \"99\"", msg)
+                @test occursin(string(VERSION), msg)
+                @test occursin("skip_environment = \"test/qa\"", msg)
+                @test !occursin("julia version requirement for project not satisfied", msg)
+            end
+        end
+
         @testset "an environment whose items the run leaves out is neither built nor precompiled" begin
             # A suite keeps tests like JET's in an environment of their own, and a run
             # on a Julia where that environment does not resolve leaves them out.

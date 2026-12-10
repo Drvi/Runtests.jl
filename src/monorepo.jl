@@ -1269,7 +1269,9 @@ function instantiate_workspace(root::AbstractString)
             WORKSPACE_INSTANTIATED[key] = stamp
             return nothing
         end
-        with_pkg_isolated("could not instantiate the workspace at $root: ") do Pkg, _
+        ws_proj = something(project_file(root), joinpath(root, "Project.toml"))
+        with_pkg_isolated("could not instantiate the workspace at $root: ";
+                          project = ws_proj, display_project = relpath_or_path(ws_proj)) do Pkg, _
             Pkg.activate(root; io = devnull)
             manifest = Base.project_file_manifest_path(project_file(root))
             (manifest === nothing || !isfile(manifest)) && Pkg.resolve(; io = devnull)

@@ -66,17 +66,67 @@ const PKG_ID = Base.PkgId(Base.UUID("44cfe95a-1eb2-52ea-b672-e2afdf69b78f"), "Pk
 const TESTENV_ID = Base.PkgId(Base.UUID("1e6cf692-eddd-4d53-88a5-2d735e33781b"), "TestEnv")
 with_pkg(f) = Base.invokelatest(f, Base.require(PKG_ID), Base.require(TESTENV_ID))
 
+# Capture Pkg's context-free `"julia version requirement for project not satisfied"`
+# warning (which ignores `io = devnull` and repeats across multiple Pkg calls) so
+# `with_pkg_isolated` can emit one Runtests warning with the project file, its declared
+# `julia` compat bound, the running Julia version, and `skip_environment` — and skip the
+# warning altogether when Pkg goes on to throw the same error (Julia 1.12+).
+struct PkgCompatLogger <: Logging.AbstractLogger
+    inner::Logging.AbstractLogger
+    saw_julia_compat::Base.RefValue{Bool}
+end
+PkgCompatLogger(inner::Logging.AbstractLogger) = PkgCompatLogger(inner, Ref(false))
+
+Logging.min_enabled_level(l::PkgCompatLogger) = Logging.min_enabled_level(l.inner)
+Logging.shouldlog(l::PkgCompatLogger, level, _module, group, id) =
+    Logging.shouldlog(l.inner, level, _module, group, id)
+Logging.catch_exceptions(l::PkgCompatLogger) = Logging.catch_exceptions(l.inner)
+
+function julia_compat_string(project::String)::Union{String, Nothing}
+    (isempty(project) || !isfile(project)) && return nothing
+    toml = try TOML.parsefile(project) catch; return nothing end
+    compat = get(toml, "compat", nothing)
+    compat isa AbstractDict || return nothing
+    spec = get(compat, "julia", nothing)
+    return spec isa AbstractString ? String(spec) : nothing
+end
+
+function format_julia_compat_body(project::String, display_project::String)::String
+    spec = julia_compat_string(project)
+    where = isempty(display_project) ? "the project" : string("`", display_project, "`")
+    return spec === nothing ?
+        string(where, "'s Julia version requirement is not satisfied by Julia ", VERSION, ".") :
+        string(where, " requires `julia = ", repr(spec), "`, and this is Julia ", VERSION, ".")
+end
+
+function Logging.handle_message(l::PkgCompatLogger, level, message, _module, group, id, file, line; kwargs...)
+    if level == Logging.Warn && string(message) == "julia version requirement for project not satisfied"
+        l.saw_julia_compat[] = true
+        return nothing
+    end
+    return Logging.handle_message(l.inner, level, message, _module, group, id, file, line; kwargs...)
+end
+
 # Run `f(Pkg, TestEnv)` with `JULIA_PKG_PRECOMPILE_AUTO=0` and the active project
 # restored afterwards. Throws `ConfigError` outside the `catch` so Julia does not
 # repeat the cause chain.
-function with_pkg_isolated(f, err_prefix::AbstractString)
+function with_pkg_isolated(f, err_prefix::AbstractString;
+                           project::AbstractString = "",
+                           display_project::AbstractString = "",
+                           skip_env::AbstractString = "",
+                           temp_dir::AbstractString = "")
     original = Base.active_project()
     failure = nothing
+    intercept = !isempty(project) || !isempty(display_project)
+    compat_logger = intercept ? PkgCompatLogger(current_logger()) : nothing
+    logger = compat_logger === nothing ? current_logger() : compat_logger
     result = try
         # `Pkg` would precompile for this process's flags only; the precompile queue
         # does it once for every set of flags the pools use.
         withenv("JULIA_PKG_PRECOMPILE_AUTO" => "0") do
-            with_pkg(f)
+            with_logger(logger) do
+                with_pkg(f)
+            end
         end
     catch e
         is_interrupt(e) && rethrow()
@@ -85,7 +135,19 @@ function with_pkg_isolated(f, err_prefix::AbstractString)
     finally
         Base.set_active_project(original)
     end
-    failure === nothing || throw(ConfigError(string(err_prefix, sprint(showerror, failure))))
+    hint = isempty(skip_env) ? "" : string(" Pass `skip_environment = ", repr(skip_env), "` to skip it.")
+    if failure !== nothing
+        detail = sprint(showerror, failure)
+        if occursin("julia version requirement", detail)
+            if !isempty(temp_dir) && occursin(temp_dir, detail)
+                throw(ConfigError(string(err_prefix, format_julia_compat_body(String(project), String(display_project)), hint)))
+            end
+            throw(ConfigError(string(err_prefix, detail, hint)))
+        end
+        throw(ConfigError(string(err_prefix, detail)))
+    elseif compat_logger !== nothing && compat_logger.saw_julia_compat[]
+        @warn string("Runtests: ", format_julia_compat_body(String(project), String(display_project)), hint)
+    end
     return result
 end
 
@@ -125,7 +187,9 @@ function test_env(target, announce = nothing)
         announce === nothing || announce()
         testproj = test_project_file(target)
         workspace = in_package_workspace(testproj, proj)
-        env = with_pkg_isolated("could not build a test environment for $(relpath_or_path(proj)): ") do Pkg, TestEnv
+        compat_proj = workspace ? testproj : proj
+        env = with_pkg_isolated("could not build a test environment for $(relpath_or_path(proj)): ";
+                                project = compat_proj, display_project = relpath_or_path(compat_proj)) do Pkg, TestEnv
             if workspace
                 # It shares the package's manifest, so `Pkg.test` runs it as it
                 # is, without a sandbox.
@@ -1302,7 +1366,7 @@ function environment_project(prof::Profile, root, announce = nothing)
         announce === nothing || announce()
         dir = mktempdir(; prefix = "runtests_environment_")
         write_environment(dir, prof, root)
-        resolve_environment(dir, prof)
+        resolve_environment(dir, prof, root)
         # Stamped once resolved: the packages it holds by path are in its manifest.
         ENVIRONMENT_PROJECTS[key] = (dir, environment_stamp(dir, prof, root))
         return dir
@@ -1393,14 +1457,25 @@ end
     end
 end
 
-function resolve_environment(dir::AbstractString, prof::Profile)
-    with_pkg_isolated("could not build the environment of $(relpath_or_path(prof.environment)): ") do Pkg, _
+function resolve_environment(dir::AbstractString, prof::Profile, root::AbstractString)
+    projfile = something(project_file(prof.environment), joinpath(prof.environment, "Project.toml"))
+    naming = naming_root(root)
+    with_pkg_isolated("could not build the environment of $(relpath_or_path(prof.environment)): ";
+                      project = projfile,
+                      display_project = relpath_or_path(projfile, naming),
+                      skip_env = rel_slash(prof.environment, naming),
+                      temp_dir = dir) do Pkg, _
         Pkg.activate(dir; io = devnull)
         @static if VERSION < v"1.11"
             specs = [Pkg.PackageSpec(; path) for path in legacy_path_sources(dir)]
-            isempty(specs) || Pkg.develop(specs; io = devnull)
+            if isempty(specs)
+                Pkg.resolve(; io = devnull)
+            else
+                Pkg.develop(specs; io = devnull)
+            end
+        else
+            Pkg.resolve(; io = devnull)
         end
-        Pkg.resolve(; io = devnull)
         Pkg.instantiate(; io = devnull)
     end
     return nothing

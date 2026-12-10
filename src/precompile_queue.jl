@@ -1977,11 +1977,16 @@ function _precompile_legacy(run::Run, p::Plan, flags_of)
         end
     end
     rt_pkg = RuntestsWorkers.PKGID
+    fw_uuid = "7b1f6079-737a-58dc-b8bc-7a2ca5c1b5ee"
     for (args, _) in others
-        code = "pkg = Base.PkgId(Base.UUID($(repr(string(rt_pkg.uuid)))), $(repr(rt_pkg.name))); " *
+        code = "FW = Base.require(Base.PkgId(Base.UUID($(repr(fw_uuid))), \"FileWatching\")); " *
+               "pkg = Base.PkgId(Base.UUID($(repr(string(rt_pkg.uuid)))), $(repr(rt_pkg.name))); " *
                "src = Base.locate_package(pkg); " *
                "src === nothing && error(\"Runtests not found\"); " *
-               "Base.isprecompiled(pkg; ignore_loaded = true) || Base.compilecache(pkg, src, stderr, stderr, false)"
+               "cdir = Base.compilecache_dir(pkg); mkpath(cdir); " *
+               "FW.mkpidlock(joinpath(cdir, string(pkg.name, \".runtests.pidfile\")); stale_age = Base.compilecache_pidlock_stale_age) do; " *
+               "Base.isprecompiled(pkg; ignore_loaded = true) || Base.compilecache(pkg, src, stderr, stderr, false); " *
+               "end"
         push!(stage1, function ()
             ok, text = run_legacy_precompile(args, here_proj, here_load_path, code, procs_lock, procs)
             ok || throw(ConfigError(string("failed to precompile Runtests under `", join(args.exec, " "), "`",
@@ -2037,12 +2042,26 @@ function _precompile_legacy(run::Run, p::Plan, flags_of)
                 specs = [(string(name), pkg.uuid === nothing ? "" : string(pkg.uuid), pkg.name, src)
                          for (name, pkg, src) in to_compile]
                 sub_tasks = max(1, min(length(specs), ntasks))
+                # Serialize concurrent `Base.compilecache` calls into the same package
+                # cache directory (e.g. two profiles compiling the same package setup
+                # under different flags): on Windows Julia 1.10, `mktemp(cachepath)`
+                # uses 16-bit `GetTempFileNameW` after `create_expr_cache` deletes the
+                # placeholder file, so two processes in the same directory can collide
+                # on `jl_XXXX.tmp`. Keying the lock by `(cachepath, pkg.name)` keeps
+                # distinct setups compiling concurrently.
                 code = """
+                FW = Base.require(Base.PkgId(Base.UUID($(repr(fw_uuid))), "FileWatching"))
                 asyncmap($(repr(specs)); ntasks = $sub_tasks) do (name, u, pname, src)
                     pkg = Base.PkgId(isempty(u) ? nothing : Base.UUID(u), pname)
                     Base.isprecompiled(pkg; ignore_loaded = true) && return nothing
-                    println(stdout, string("__RUNTESTS_PRECOMPILED__:", name))
-                    Base.compilecache(pkg, src, stderr, stderr, false)
+                    cdir = Base.compilecache_dir(pkg)
+                    mkpath(cdir)
+                    FW.mkpidlock(joinpath(cdir, string(pkg.name, ".runtests.pidfile")); stale_age = Base.compilecache_pidlock_stale_age) do
+                        Base.isprecompiled(pkg; ignore_loaded = true) && return nothing
+                        println(stdout, string("__RUNTESTS_PRECOMPILED__:", name))
+                        Base.compilecache(pkg, src, stderr, stderr, false)
+                        return nothing
+                    end
                     return nothing
                 end
                 """
@@ -2071,22 +2090,29 @@ function _precompile_legacy(run::Run, p::Plan, flags_of)
     end
     for (project, load_path, to_compile) in inproc_setups
         push!(stage2, function ()
+            FW = Base.require(Base.PkgId(Base.UUID(fw_uuid), "FileWatching"))
             in_worker_environment(project, load_path) do
                 asyncmap(to_compile; ntasks = max(1, min(length(to_compile), ntasks))) do (name, pkg, src)
-                    say(run, "precompiling ", name)
-                    out = IOBuffer()
-                    err = IOBuffer()
-                    try
-                        Base.compilecache(pkg, src, err, out, true)
-                    catch e
-                        is_interrupt(e) && rethrow()
-                        out_text = strip(String(take!(out)))
-                        err_text = strip(String(take!(err)))
-                        detail = isempty(out_text) ? err_text :
-                                 isempty(err_text) ? out_text : string(out_text, "\n", err_text)
-                        throw(ConfigError(string("test setup module `", name, "` failed to precompile:\n",
-                                                 sprint(showerror, e), isempty(detail) ? "" : string("\n", detail))))
-                    end
+                    cdir = Base.compilecache_dir(pkg)
+                    mkpath(cdir)
+                    Base.invokelatest(FW.mkpidlock, () -> begin
+                        Base.isprecompiled(pkg; ignore_loaded = false) && return nothing
+                        say(run, "precompiling ", name)
+                        out = IOBuffer()
+                        err = IOBuffer()
+                        try
+                            Base.compilecache(pkg, src, err, out, true)
+                        catch e
+                            is_interrupt(e) && rethrow()
+                            out_text = strip(String(take!(out)))
+                            err_text = strip(String(take!(err)))
+                            detail = isempty(out_text) ? err_text :
+                                     isempty(err_text) ? out_text : string(out_text, "\n", err_text)
+                            throw(ConfigError(string("test setup module `", name, "` failed to precompile:\n",
+                                                     sprint(showerror, e), isempty(detail) ? "" : string("\n", detail))))
+                        end
+                    end, joinpath(cdir, string(pkg.name, ".runtests.pidfile"));
+                                      stale_age = Base.compilecache_pidlock_stale_age)
                 end
             end
         end)

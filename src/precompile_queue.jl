@@ -1793,6 +1793,40 @@ end
 # `Base.compilecache`. Independent `(project, args)` jobs run concurrently to overlap
 # precompilation tails; setups within one `(project, args)` compile concurrently via
 # `asyncmap`.
+# Work around JuliaLang/julia#63977 (libuv 1.44.2 on macOS 1.10, missing libuv#3893):
+# when a fast child process (such as `lld` during `Base.compilecache`) exits before
+# `kevent` registers `EVFILT_PROC`, libuv sets `UV_LOOP_REAP_CHILDREN` without waking
+# an idle `kevent`, and `nfds == 0` timer wakeups return before checking the flag.
+# Signaling a `Base.AsyncCondition` via `uv_async_send` produces `nfds > 0` in `kevent`,
+# which runs `uv__wait_children` and unblocks `wait(::Process)`.
+@static if Sys.isapple() && VERSION < v"1.11"
+    function with_macos_110_reaper(f)
+        cond = Base.AsyncCondition()
+        timer = Timer(0.25; interval = 0.25)
+        task = @async while isopen(timer)
+            try
+                wait(timer)
+                h = cond.handle
+                h != C_NULL && ccall(:uv_async_send, Cint, (Ptr{Cvoid},), h)
+            catch
+                break
+            end
+        end
+        try
+            return f()
+        finally
+            close(timer)
+            try
+                wait(task)
+            catch
+            end
+            close(cond)
+        end
+    end
+else
+    with_macos_110_reaper(f) = f()
+end
+
 function run_legacy_precompile(args::Cmd, project::String, load_path::Vector{String}, code::String,
                                procs_lock::ReentrantLock, procs::Vector{Base.Process})
     vars = Dict{String, String}(ENV)
@@ -1800,16 +1834,30 @@ function run_legacy_precompile(args::Cmd, project::String, load_path::Vector{Str
     vars["JULIA_DEPOT_PATH"] = join(DEPOT_PATH, PATHSEP)
     vars["JULIA_PKG_PRECOMPILE_AUTO"] = "0"
     isempty(project) ? delete!(vars, "JULIA_PROJECT") : (vars["JULIA_PROJECT"] = project)
-    cmd = setenv(`$(Base.julia_cmd()) $args --startup-file=no --history-file=no -e $code`, vars)
+    script = @static if Sys.isapple() && VERSION < v"1.11"
+        "_rt_cond = Base.AsyncCondition(); _rt_timer = Timer(0.25; interval = 0.25); " *
+        "_rt_task = @async while isopen(_rt_timer); try; wait(_rt_timer); " *
+        "_h = _rt_cond.handle; _h != C_NULL && ccall(:uv_async_send, Cint, (Ptr{Cvoid},), _h); " *
+        "catch; break; end; end; try; " * code *
+        "; finally; close(_rt_timer); try; wait(_rt_task); catch; end; close(_rt_cond); end"
+    else
+        code
+    end
+    cmd = setenv(`$(Base.julia_cmd()) $args --startup-file=no --history-file=no -e $script`, vars)
     out = IOBuffer()
-    proc = run(pipeline(ignorestatus(cmd); stdout = out, stderr = out); wait = false)
+    err = IOBuffer()
+    proc = run(pipeline(ignorestatus(cmd); stdin = devnull, stdout = out, stderr = err); wait = false)
     @lock procs_lock push!(procs, proc)
     try
         wait(proc)
     finally
         @lock procs_lock filter!(!=(proc), procs)
     end
-    return success(proc), String(strip(String(take!(out))))
+    out_text = strip(String(take!(out)))
+    err_text = strip(String(take!(err)))
+    combined = isempty(out_text) ? err_text :
+               isempty(err_text) ? out_text : string(out_text, "\n", err_text)
+    return success(proc), String(combined)
 end
 
 function kill_legacy_procs!(procs_lock::ReentrantLock, procs::Vector{Base.Process})
@@ -1878,6 +1926,12 @@ function run_legacy_jobs(jobs::Vector{Function}, max_concurrent::Int,
 end
 
 function precompile_legacy(run::Run, p::Plan, flags_of)
+    return with_macos_110_reaper() do
+        _precompile_legacy(run, p, flags_of)
+    end
+end
+
+function _precompile_legacy(run::Run, p::Plan, flags_of)
     needs, others = precompile_needs(run, p, flags_of)
     single = single_process(p)
     here_proj = something(Base.active_project(), "")
@@ -1911,7 +1965,9 @@ function precompile_legacy(run::Run, p::Plan, flags_of)
             end)
         else
             pkg_expr = pkgs === nothing ? "" : repr(pkgs)
-            code = "push!(LOAD_PATH, \"@stdlib\"); import Pkg; pop!(LOAD_PATH); " *
+            code = "push!(LOAD_PATH, \"@stdlib\"); " *
+                   "Pkg = Base.require(Base.PkgId(Base.UUID(\"44cfe95a-1eb2-52ea-b672-e2afdf69b78f\"), \"Pkg\")); " *
+                   "pop!(LOAD_PATH); " *
                    "Pkg.precompile($pkg_expr; strict = true, warn_loaded = false, already_instantiated = true, io = stderr)"
             push!(stage1, function ()
                 ok, text = run_legacy_precompile(args, project, load_path, code, procs_lock, procs)
@@ -2019,11 +2075,15 @@ function precompile_legacy(run::Run, p::Plan, flags_of)
                 asyncmap(to_compile; ntasks = max(1, min(length(to_compile), ntasks))) do (name, pkg, src)
                     say(run, "precompiling ", name)
                     out = IOBuffer()
+                    err = IOBuffer()
                     try
-                        Base.compilecache(pkg, src, out, out, true)
+                        Base.compilecache(pkg, src, err, out, true)
                     catch e
                         is_interrupt(e) && rethrow()
-                        detail = strip(String(take!(out)))
+                        out_text = strip(String(take!(out)))
+                        err_text = strip(String(take!(err)))
+                        detail = isempty(out_text) ? err_text :
+                                 isempty(err_text) ? out_text : string(out_text, "\n", err_text)
                         throw(ConfigError(string("test setup module `", name, "` failed to precompile:\n",
                                                  sprint(showerror, e), isempty(detail) ? "" : string("\n", detail))))
                     end

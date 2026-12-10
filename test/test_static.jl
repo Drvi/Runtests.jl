@@ -16,6 +16,13 @@ const W = RuntestsWorkers
 # while ignoring issues inside `Base` or `Test`.
 const OURS = (P, W, P.Platform, P.PrecompileHelper, P.Expander)
 
+# On pre-release Julia builds that JET does not support yet (such as 1.10-nightly),
+# JET loads empty stubs (`JETEmpty.jl`) whose entry points throw. Skip only the JET
+# checks in that case so Aqua, AllocCheck, Core.Box, and hygiene checks still run.
+const JET_AVAILABLE = isdefined(JET, :JET_AVAILABLE) ? JET.JET_AVAILABLE :
+                      isdefined(JET, :JET_LOADABLE) ? JET.JET_LOADABLE :
+                      !isdefined(JET, :empty_stub_message)
+
 @testset "static checks" begin
     @testset "Aqua: packaging" begin
         # Pkg and TestEnv are loaded when an environment is built, not with the package
@@ -34,7 +41,7 @@ const OURS = (P, W, P.Platform, P.PrecompileHelper, P.Expander)
             ("activate_mono", Runtests.activate_mono, (String,)),
             ("serve_mono", Runtests.serve_mono, (String,)),
         ) : ()
-    @testset "JET: no error the analysis can find from $name" for (name, f, types) in (
+    JET_AVAILABLE && @testset "JET: no error the analysis can find from $name" for (name, f, types) in (
             ("runtests", Runtests.runtests, (String,)),
             ("runtestsd", Runtests.runtestsd, (String,)),
             ("runtestsf", Runtests.runtestsf, (String,)),
@@ -75,7 +82,7 @@ const OURS = (P, W, P.Platform, P.PrecompileHelper, P.Expander)
     # Once per unit, per record a worker writes, per run state kept, per monitor sample,
     # per status redraw, or per message: where a dynamic dispatch would be paid thousands
     # of times a run.
-    @testset "JET: no dynamic dispatch in $name" for (name, f, types) in (
+    JET_AVAILABLE && @testset "JET: no dynamic dispatch in $name" for (name, f, types) in (
             ("claim!", P.claim!, (P.Queues, P.SlotIdx)),
             ("neediest_pool", P.neediest_pool, (P.Queues, Int32)),
             ("pool_units", P.pool_units, (Vector{P.ProfileIdx}, Vector{P.Profile}, Vector{Int32}, P.Packages)),

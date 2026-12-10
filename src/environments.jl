@@ -139,10 +139,16 @@ function with_pkg_isolated(f, err_prefix::AbstractString;
     if failure !== nothing
         detail = sprint(showerror, failure)
         if occursin("julia version requirement", detail)
-            if !isempty(temp_dir) && occursin(temp_dir, detail)
+            is_own_temp = !isempty(temp_dir) && (
+                occursin(temp_dir, detail) ||
+                (ispath(temp_dir) && occursin(realpath(temp_dir), detail)) ||
+                (Sys.iswindows() && ispath(temp_dir) && occursin(lowercase(realpath(temp_dir)), lowercase(detail)))
+            )
+            if is_own_temp
                 throw(ConfigError(string(err_prefix, format_julia_compat_body(String(project), String(display_project)), hint)))
             end
-            throw(ConfigError(string(err_prefix, detail, hint)))
+            sep = isempty(hint) || endswith(detail, '.') ? "" : "."
+            throw(ConfigError(string(err_prefix, detail, sep, hint)))
         end
         throw(ConfigError(string(err_prefix, detail)))
     elseif compat_logger !== nothing && compat_logger.saw_julia_compat[]

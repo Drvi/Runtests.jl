@@ -355,7 +355,7 @@ end
                 print(io, "\n[compat]\njulia = \"99\"\n")
             end
             prof = Profile(:default; environment = joinpath(pkg, "test", "qa"))
-            if VERSION >= v"1.12"
+            if VERSION >= v"1.11"
                 logs, err = Test.collect_test_logs(; min_level = Base.CoreLogging.Warn) do
                     try
                         environment_project(prof, pkg)

@@ -228,8 +228,13 @@ end
 
     @testset "a worker stopped for timing out leaves its coverage, but on Windows" begin
         # Stopped with SIGTERM, on which Julia runs its exit hooks; on Windows with
-        # TerminateProcess, which runs nothing.
+        # TerminateProcess, which runs nothing. The first item warms up the worker's
+        # `run_item` path: on Julia 1.10, `--code-coverage` disables pkgimages, so a
+        # fresh worker can spend over 2s JIT-compiling before reaching the item body.
         dir = covered_package("CovTimeout"; items = """
+            @testitem "doubles" begin
+                @test CovTimeout.double(2) == 4
+            end
             @testitem "hangs" timeout=2 begin
                 CovTimeout.half(4)
                 sleep(600)
@@ -238,12 +243,15 @@ end
         (states, run, p), out = with_fast_inspect() do
             capture_run(() -> run_states(dir; workers=1, logs=:issues, monitor=false, coverage=true))
         end
-        @test states["hangs"] === TIMEDOUT
+        @test states["doubles"] === PASSED && states["hangs"] === TIMEDOUT
+        @test length(unique(run.statuses.pid)) == 1
         if Sys.iswindows()
             @test occursin("coverage: none from 1 worker that ran items", closing(run, p))
         else
             @test !occursin("did not exit normally", closing(run, p))
-            @test occursin("DA:3,1", read(joinpath(dir, "lcov.info"), String))
+            lcov = read(joinpath(dir, "lcov.info"), String)
+            @test occursin("DA:2,1", lcov)
+            @test occursin("DA:3,1", lcov)
         end
     end
 
